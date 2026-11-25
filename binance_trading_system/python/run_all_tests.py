@@ -28,6 +28,8 @@ TESTS = [
     "test_post_fix_stress.py",
     "test_audit_nov_fixes.py",
     "test_protective_layer.py",
+    "test_hedges_off.py",
+    "test_band_20_40.py",
 ]
 
 

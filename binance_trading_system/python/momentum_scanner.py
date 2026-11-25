@@ -3,7 +3,9 @@ Tick-by-tick multi-coin momentum scanner + retracement strategy (short-first).
 
 Monitors 1m / 3m / 5m / 15m rolling % on every price tick (max study window 15m).
 Entry: 15m move >= 5% gain, then >= 0.7% retrace from peak → Short (50% partition, 5x).
-Recovery: +2% adverse from Short → Long 1 (40%, 10x); at +4% → Long 2 (40%, 10x).
+Recovery longs are OFF by default (RECOVERY_HEDGES_ENABLED; operator-ordered Nov 23 2026).
+Opt-in `SCANNER_VARIANT=band_20_40`: same 15m short, only if 24h change is 20–40%, TP 10% / SL 8%.
+Recovery (when on): +2% adverse from Short → Long 1 (40%, 10x); at +4% → Long 2 (40%, 10x).
 Each recovery long requires a confirmed primary short, settle delay, and live adverse
 (not peak-only latch). While the short is underwater, Long 1 / Long 2 stay paired
 (no independent TP/0.5% trail) until rescue, invalidation, or a *net-clear* short TP
@@ -58,6 +60,11 @@ INVALIDATION_COOLDOWN_MS = max(1_200_000, int(os.environ.get("SCANNER_INVALIDATI
 EPISODE_COOLDOWN_MS = max(600_000, int(os.environ.get("SCANNER_EPISODE_COOLDOWN_MS", "600000")))  # 10m
 # Desk quality: only fade names with enough 24h quote volume (USDT). Not a strategy knob.
 MIN_QUOTE_VOL_24H = max(10_000_000.0, float(os.environ.get("SCANNER_MIN_QUOTE_VOL_24H", "10000000")))
+# Live default band_20_40 (operator-ordered Nov 25 2026): 1s WF BT +$195 / FW +$321, TP10/SL8, vol≥$15M.
+# SCANNER_VARIANT=sep_retrace07 restores the old unbounded 5%/0.7% short, TP 2.5 / SL 6.5.
+SCANNER_VARIANT = os.environ.get("SCANNER_VARIANT", "band_20_40").strip().lower()
+MIN_PCT_24H = float(os.environ.get("SCANNER_MIN_24H_PCT", "-1e9"))
+MAX_PCT_24H = float(os.environ.get("SCANNER_MAX_24H_PCT", "1e9"))
 # Reconcile less often — 5s force REST was a live 429 source.
 RECONCILE_INTERVAL_MS = max(12_000, int(os.environ.get("SCANNER_RECONCILE_MS", "12000")))
 # Flat/idle: force positionRisk every 12s burned ~230 weight × 5/min → soft limit → 418.
@@ -66,6 +73,8 @@ RECONCILE_IDLE_MS = max(60_000, int(os.environ.get("SCANNER_RECONCILE_IDLE_MS", 
 # Do not short after the move is largely over (chasing a dump from peak).
 MAX_RETRACE_ENTRY_PCT = float(os.environ.get("SCANNER_MAX_RETRACE_ENTRY_PCT", "12.0"))
 SHORT_TP_PCT = float(os.environ.get("SCANNER_SHORT_TP_PCT", "2.5"))
+# Recovery longs off by default. SCANNER_RECOVERY_HEDGES=1 restores Long 1 / Long 2.
+RECOVERY_HEDGES_ENABLED = os.environ.get("SCANNER_RECOVERY_HEDGES", "0").strip().lower() in ("1", "true", "yes", "on")
 # Adverse move for recovery longs — price rising ABOVE the primary short entry.
 LONG1_ADVERSE_PCT = float(os.environ.get("SCANNER_LONG1_PCT", "2.0"))
 LONG2_ADVERSE_PCT = float(os.environ.get("SCANNER_LONG2_PCT", "4.0"))
@@ -82,6 +91,17 @@ HEDGE_RESCUE_BUFFER_PCT = max(0.0, float(os.environ.get("SCANNER_RESCUE_BUFFER_P
 HEDGED_MAX_HOLD_MS = int(os.environ.get("SCANNER_HEDGED_MAX_HOLD_MS", "0"))
 # Hard pair invalidation from short entry (circuit breaker after failed fade).
 PAIR_INVALIDATION_PCT = max(3.0, float(os.environ.get("SCANNER_INVALIDATION_PCT", "6.5")))
+if SCANNER_VARIANT == "band_20_40":
+    if "SCANNER_MIN_24H_PCT" not in os.environ:
+        MIN_PCT_24H = 20.0
+    if "SCANNER_MAX_24H_PCT" not in os.environ:
+        MAX_PCT_24H = 40.0
+    if "SCANNER_SHORT_TP_PCT" not in os.environ:
+        SHORT_TP_PCT = 10.0
+    if "SCANNER_INVALIDATION_PCT" not in os.environ:
+        PAIR_INVALIDATION_PCT = 8.0
+    if "SCANNER_MIN_QUOTE_VOL_24H" not in os.environ:
+        MIN_QUOTE_VOL_24H = max(MIN_QUOTE_VOL_24H, 15_000_000.0)
 # Primary short trail — bounce off the trough, only after a profitable MFE.
 SHORT_TRAIL_PULLBACK_PCT = clamp_pullback_pct(float(os.environ.get("SCANNER_SHORT_PULLBACK_PCT", "1.5")))
 SHORT_TRAIL_MIN_MFE_PCT = clamp_pullback_mfe_pct(
@@ -297,6 +317,7 @@ class MomentumScanner:
         self._last_reconcile_ms: int = 0
         self._volume_map_ready: bool = False
         self._liquidity_skip_log_ms: dict[str, int] = {}
+        self._band_skip_log_ms: dict[str, int] = {}
         # Close-failure backoff per symbol — a stuck close (e.g. -4131/-4016 walk) must not
         # be retried on every tick for minutes. `_close_fail_ms` = next allowed attempt.
         self._close_fail_ms: dict[str, int] = {}
@@ -702,6 +723,8 @@ class MomentumScanner:
 
     def _long1_entry_allowed(self, coin: CoinStrategy) -> bool:
         """Long 1 after primary short + settle delay when price is live ≥2% above short entry."""
+        if not RECOVERY_HEDGES_ENABLED:
+            return False
         if not coin.short or coin.short_was_closed:
             return False
         if coin.long1 is not None or coin.long1_was_closed:
@@ -733,6 +756,8 @@ class MomentumScanner:
         Prefer Long 1 still open. If Long 1 already TP'd / trailed off while the short is
         still underwater, still allow Long 2 so a continued pump is not left unhedged.
         """
+        if not RECOVERY_HEDGES_ENABLED:
+            return False
         if not coin.short or coin.short_was_closed:
             return False
         if coin.long2 is not None or coin.long2_was_closed:
@@ -1491,11 +1516,38 @@ class MomentumScanner:
             )
         return False
 
+    def _24h_band_ok(self, coin: CoinStrategy) -> bool:
+        """Optional 24h % gate. Off when min/max are the unbounded defaults."""
+        lo = float(MIN_PCT_24H)
+        hi = float(MAX_PCT_24H)
+        if lo <= -1e8 and hi >= 1e8:
+            return True
+        ch = float(coin.pct_24h or 0.0)
+        if lo - 1e-9 <= ch <= hi + 1e-9:
+            return True
+        now_ms = int(time.time() * 1000)
+        skip_log = getattr(self, "_band_skip_log_ms", None)
+        if skip_log is None:
+            skip_log = {}
+            self._band_skip_log_ms = skip_log
+        last = int(skip_log.get(coin.symbol) or 0)
+        if now_ms - last >= 30000:
+            skip_log[coin.symbol] = now_ms
+            log.info(
+                "scanner 24h-band skip %s pct24h=%.2f not in [%.1f, %.1f]",
+                coin.symbol,
+                ch,
+                lo,
+                hi,
+            )
+        return False
+
     def _entry_signal_ok(self, coin: CoinStrategy) -> bool:
         latched = (coin.qualifying_pct or 0.0) >= GAIN_THRESHOLD_PCT
         return (
             latched
             and self._liquidity_ok(coin)
+            and self._24h_band_ok(coin)
             and self._live_entry_ok(coin)
             and self._retrace_entry_ok(coin)
             and self._pump_still_alive(coin)
@@ -2624,6 +2676,10 @@ class MomentumScanner:
             "long_pullback_pct": LONG_HEDGE_PULLBACK_PCT,
             "short_pullback_pct": SHORT_TRAIL_PULLBACK_PCT,
             "short_tp_pct": SHORT_TP_PCT,
+            "recovery_hedges_enabled": RECOVERY_HEDGES_ENABLED,
+            "scanner_variant": SCANNER_VARIANT or "sep_retrace07",
+            "min_pct_24h": MIN_PCT_24H,
+            "max_pct_24h": MAX_PCT_24H,
             "long_tp_pct": LONG_TP_PCT,
             "min_live_entry_pct": MIN_LIVE_ENTRY_PCT,
             "max_retrace_entry_pct": MAX_RETRACE_ENTRY_PCT,

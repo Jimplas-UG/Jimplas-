@@ -33,8 +33,8 @@ from momentum_scanner import (  # noqa: E402
 def test_strategy_knobs_untouched() -> None:
     assert abs(GAIN_THRESHOLD_PCT - 5.0) < 1e-9
     assert abs(LONG1_ADVERSE_PCT - 2.0) < 1e-9
-    assert abs(PAIR_INVALIDATION_PCT - 6.5) < 1e-9
-    assert abs(SHORT_TP_PCT - 2.5) < 1e-9
+    assert abs(PAIR_INVALIDATION_PCT - 8.0) < 1e-9
+    assert abs(SHORT_TP_PCT - 10.0) < 1e-9
     assert abs(LOCKED_PARTITION_USD - 100.0) < 1e-9
     print("OK strategy knobs untouched")
 

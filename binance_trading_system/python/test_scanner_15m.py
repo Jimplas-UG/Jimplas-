@@ -18,6 +18,8 @@ os.environ.setdefault("SCANNER_SHORT_PULLBACK_MFE_PCT", "1.5")
 os.environ.setdefault("SCANNER_SMART_EXIT_PCT", "6.0")
 os.environ.setdefault("SCANNER_LONG_DELAY_MS", "0")
 os.environ.setdefault("SCANNER_EXEC", "1")
+os.environ.setdefault("SCANNER_RECOVERY_HEDGES", "1")  # these tests exercise the Long 1 / Long 2 ladder
+os.environ.setdefault("SCANNER_VARIANT", "sep_retrace07")
 
 sys.path.insert(0, os.path.dirname(__file__))
 

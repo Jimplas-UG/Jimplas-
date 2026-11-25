@@ -6,13 +6,18 @@ the live modules still match the working contract:
 
   Entry: 15m ≥5% gain + ≥0.7% retrace from the pump peak → SHORT (50% partition, 5x)
     (operator-ordered Oct 16: restore Sep 23–25 entry economics; Oct 12 r5/5%+24h PAIR_TIME trial ended)
-  +2% adverse from short → Long 1 BUY (40%, 10x)
+  Live variant band_20_40 (operator-ordered Nov 25 2026): same 15m short, only if 24h change is
+  +20% to +40%, SHORT_TP −10% / INVALIDATION +8%, vol ≥ $15M, recovery longs OFF.
+  1s walk-forward Sep 11–Oct 10 / Oct 11–Nov 9: +$195.29 / +$320.57 (PF 1.15 / 1.24).
+  SCANNER_VARIANT=sep_retrace07 restores unbounded 5%/0.7% + TP 2.5 / SL 6.5.
+  Recovery longs OFF by default (SCANNER_RECOVERY_HEDGES=1 restores them).
+  When on: +2% adverse from short → Long 1 BUY (40%, 10x)
   +4% adverse from short → Long 2 BUY (40%, 10x)
   While short underwater: hedges stay paired (no solo TP / 0.5% trail)
   Rescue: long PnL ≥ short loss + buffer → flatten all
-  Invalidation: ≥6.5% adverse from short entry → flatten all
+  Invalidation: ≥8% adverse from short entry → flatten all (band_20_40; sep_retrace07 stays 6.5%)
   PAIR_TIME: disabled (HEDGED_MAX_HOLD_MS=0) — Sep desk had no 24h hedge flatten
-  Short TP −2.5%; never leave orphan longs without the primary short
+  Short TP −10%; never leave orphan longs without the primary short
   Hedged SHORT_TP / SHORT_PULLBACK flatten only when episode net clears exit costs
   (defer net-red hedged hard-TP — wait RESCUE / INVALIDATION / SMART_EXIT / PARTITION_LOSS)
   (operator-ordered Nov 9 2026: 60d factual leak — hedged SHORT_TP 0% win / −$14.6 avg)
@@ -32,11 +37,12 @@ If assert_frozen_contract() fails, the bridge must not silently trade a drifted 
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 STRATEGY_ID = "short_first_v1"
 STRATEGY_NAME = "Short → Long 1 → Long 2"
-STRATEGY_VARIANT = "sep_retrace07"
+STRATEGY_VARIANT = "band_20_40"
 
 # Canonical knobs — must match module defaults (env may raise floors, not invert direction).
 PRIMARY_LEG = "SHORT"
@@ -57,14 +63,18 @@ GAIN_THRESHOLD_PCT = 5.0
 RETRACE_ENTRY_PCT = 0.7
 LONG1_ADVERSE_PCT = 2.0
 LONG2_ADVERSE_PCT = 4.0
-SHORT_TP_PCT = 2.5
+SHORT_TP_PCT = 10.0
 LONG_TP_PCT = 2.5
 LONG_HEDGE_PULLBACK_PCT = 0.5
 SHORT_TRAIL_PULLBACK_FLOOR_PCT = 1.5
-PAIR_INVALIDATION_PCT = 6.5
+PAIR_INVALIDATION_PCT = 8.0
+MIN_PCT_24H = 20.0
+MAX_PCT_24H = 40.0
 HEDGE_RESCUE_BUFFER_PCT = 1.0
 # 0 = disabled (Sep desk). Code path retained; _hedged_hold_expired returns False when ≤0.
 HEDGED_MAX_HOLD_MS = 0
+# Default for SCANNER_RECOVERY_HEDGES. Env may switch the ladder back on for tests or an explicit trial.
+RECOVERY_HEDGES_DEFAULT = False
 
 # Locked exit/ops discipline (profitable Sep 23–25 baseline) — do not weaken.
 SMART_EXIT_NET_PCT = 6.0
@@ -113,10 +123,13 @@ def frozen_contract_snapshot() -> dict[str, Any]:
             "invalidation_pct": PAIR_INVALIDATION_PCT,
             "rescue_buffer_pct": HEDGE_RESCUE_BUFFER_PCT,
             "hedged_max_hold_ms": HEDGED_MAX_HOLD_MS,
+            "enabled_by_default": RECOVERY_HEDGES_DEFAULT,
         },
         "entry": {
             "gain_pct": GAIN_THRESHOLD_PCT,
             "retrace_pct": RETRACE_ENTRY_PCT,
+            "min_pct_24h": MIN_PCT_24H,
+            "max_pct_24h": MAX_PCT_24H,
         },
         "tp": {"short_pct": SHORT_TP_PCT, "long_pct": LONG_TP_PCT},
         "ops": {
@@ -170,13 +183,32 @@ def assert_frozen_contract() -> dict[str, Any]:
     assert abs(ms.RETRACE_ENTRY_PCT - RETRACE_ENTRY_PCT) < 1e-9
     assert abs(ms.LONG1_ADVERSE_PCT - LONG1_ADVERSE_PCT) < 1e-9
     assert abs(ms.LONG2_ADVERSE_PCT - LONG2_ADVERSE_PCT) < 1e-9
-    assert abs(ms.SHORT_TP_PCT - SHORT_TP_PCT) < 1e-9
+    variant = (os.environ.get("SCANNER_VARIANT") or getattr(ms, "SCANNER_VARIANT", "") or "band_20_40").strip().lower()
+    if variant == "sep_retrace07":
+        # Ladder tests pin this env. Live default is band_20_40.
+        assert abs(ms.SHORT_TP_PCT - 2.5) < 1e-9
+        assert abs(float(ms.PAIR_INVALIDATION_PCT) - 6.5) < 1e-9
+        assert float(ms.MIN_PCT_24H) <= -1e8
+        assert float(ms.MAX_PCT_24H) >= 1e8
+    else:
+        assert variant == "band_20_40", f"unknown SCANNER_VARIANT {variant!r}"
+        assert abs(ms.SHORT_TP_PCT - 10.0) < 1e-9
+        assert abs(float(ms.PAIR_INVALIDATION_PCT) - 8.0) < 1e-9
+        assert abs(float(ms.MIN_PCT_24H) - 20.0) < 1e-9
+        assert abs(float(ms.MAX_PCT_24H) - 40.0) < 1e-9
+        assert float(ms.MIN_QUOTE_VOL_24H) >= 15_000_000.0
+        assert ms.RECOVERY_HEDGES_ENABLED is False
     assert abs(ms.LONG_TP_PCT - LONG_TP_PCT) < 1e-9
     assert abs(float(ms.LONG_HEDGE_PULLBACK_PCT) - LONG_HEDGE_PULLBACK_PCT) < 1e-9
     assert float(ms.SHORT_TRAIL_PULLBACK_PCT) + 1e-9 >= SHORT_TRAIL_PULLBACK_FLOOR_PCT
-    assert abs(float(ms.PAIR_INVALIDATION_PCT) - PAIR_INVALIDATION_PCT) < 1e-9
     assert abs(float(ms.HEDGE_RESCUE_BUFFER_PCT) - HEDGE_RESCUE_BUFFER_PCT) < 1e-9
     assert int(ms.HEDGED_MAX_HOLD_MS) == HEDGED_MAX_HOLD_MS
+    assert hasattr(ms, "RECOVERY_HEDGES_ENABLED"), "recovery hedge switch missing"
+    assert ('"SCANNER_RECOVERY_HEDGES", "0"' in inspect.getsource(ms)) is (not RECOVERY_HEDGES_DEFAULT), (
+        "recovery hedges default drifted"
+    )
+    assert "RECOVERY_HEDGES_ENABLED" in inspect.getsource(ms.MomentumScanner._long1_entry_allowed)
+    assert "RECOVERY_HEDGES_ENABLED" in inspect.getsource(ms.MomentumScanner._long2_entry_allowed)
     mp_src = inspect.getsource(ms.MomentumScanner._manage_positions)
     assert '_close_all(coin, "PAIR_TIME", force=True)' in mp_src
     assert "PAIR_TIME" in inspect.getsource(ms.MomentumScanner._cooldown_ms_for_reason)
@@ -195,6 +227,8 @@ def assert_frozen_contract() -> dict[str, Any]:
     assert abs(float(ms.LONG2_PARTITION_PCT) - RECOVERY_PARTITION_PCT) < 1e-6
 
     # Primary open path must exist; recovery opens must be BUY hedges.
+    assert hasattr(ms.MomentumScanner, "_24h_band_ok")
+    assert "_24h_band_ok" in inspect.getsource(ms.MomentumScanner._entry_signal_ok)
     assert hasattr(ms.MomentumScanner, "_try_open_short_entry")
     assert hasattr(ms.MomentumScanner, "_try_open_long1")
     assert hasattr(ms.MomentumScanner, "_try_open_long2")

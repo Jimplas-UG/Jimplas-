@@ -32,6 +32,9 @@ class Capture(logging.Handler):
         self.counts: dict[str, int] = {}
         self.exits: dict[str, int] = {}
         self.problems: dict[str, int] = {}
+        # Every close and SHORT_TP defer, so a replay can attribute each episode.
+        self.closes: list[tuple[float, str, str]] = []
+        self.defers: list[tuple[float, str, str]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         msg = record.getMessage()
@@ -39,6 +42,10 @@ class Capture(logging.Handler):
         if "scanner closed" in msg and "reason=" in msg:
             why = msg.split("reason=")[1].split()[0]
             self.exits[why] = self.exits.get(why, 0) + 1
+            self.closes.append((self.clock.true, msg.split("scanner closed ")[1].split()[0], why))
+        if msg.startswith("scanner ") and " defer " in msg and "hedges open" in msg:
+            parts = msg.split()
+            self.defers.append((self.clock.true, parts[1], parts[3]))
         if record.levelno >= logging.WARNING:
             key = re.sub(r"[0-9.]+", "#", msg)[:70]
             self.problems[key] = self.problems.get(key, 0) + 1
@@ -49,6 +56,9 @@ class Capture(logging.Handler):
 
 def prepare_env(state_dir: str | None = None) -> str:
     d = state_dir or tempfile.mkdtemp(prefix="bsv3sim")
+    # The fault scenarios drive the full ladder. A scenario can set "0" before Sim() to test hedges off.
+    os.environ.setdefault("SCANNER_RECOVERY_HEDGES", "1")
+    os.environ.setdefault("SCANNER_VARIANT", "sep_retrace07")
     os.environ.update(
         {
             "SCANNER_EXEC": "1",

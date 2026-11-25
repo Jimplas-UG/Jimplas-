@@ -13,6 +13,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+os.environ.setdefault("SCANNER_VARIANT", "sep_retrace07")
+os.environ.setdefault("SCANNER_RECOVERY_HEDGES", "1")
+
 from binance_connector import PositionsUnavailable  # noqa: E402
 from momentum_scanner import (  # noqa: E402
     MAGIC_LONG1,

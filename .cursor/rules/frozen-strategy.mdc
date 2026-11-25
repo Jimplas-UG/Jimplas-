@@ -9,13 +9,15 @@ The live Binance bot strategy is the **real deal**. Do not change it unless the 
 
 ## Locked strategy
 
-- ID: `short_first_v1`, variant `sep_retrace07` (operator-ordered Oct 16: restore Sep 23–25 entry economics)
-- Name: Short → Long 1 → Long 2
+- ID: `short_first_v1`, variant `band_20_40` (operator-ordered Nov 25 2026)
+- Name: Short → Long 1 → Long 2 (recovery longs **off** live)
 - Contract: `binance_trading_system/python/frozen_strategy.py`
-- Entry: 15m ≥**5%** gain + ≥**0.7%** retrace from pump peak
-- **PAIR_TIME disabled** (`HEDGED_MAX_HOLD_MS=0`) — Oct 12 r5/5%+24h trial ended
-- **Hedged SHORT_TP defers when episode net is red** — operator-ordered Nov 9 2026 from 60d factual (naked SHORT_TP +$5.80/100% win; hedged SHORT_TP −$14.6/0% win). Wait RESCUE / INVALIDATION / SMART_EXIT / PARTITION_LOSS. Do not reintroduce hard net-red SHORT_TP.
-- Capital / exit locks unchanged: $100 partition, 5×/10×, 50–40–40, SMART_EXIT 6%, paired hold, 6.5% invalidation
+- Entry: 15m ≥**5%** gain + ≥**0.7%** retrace from pump peak, **and** 24h change in **+20% to +40%**, 24h quote vol ≥ **$15M**
+- Exits: SHORT_TP **−10%** or INVALIDATION **+8%**. Hedges off (`SCANNER_RECOVERY_HEDGES=0`)
+- 1s walk-forward (Sep 11–Oct 10 / Oct 11–Nov 9): **+$195.29 / +$320.57**, PF 1.15 / 1.24. `SCANNER_VARIANT=sep_retrace07` restores unbounded 5%/0.7% + TP 2.5 / SL 6.5 for tests
+- **PAIR_TIME disabled** (`HEDGED_MAX_HOLD_MS=0`)
+- **Hedged SHORT_TP defers when episode net is red** if hedges are turned back on
+- Capital / exit locks: $100 partition, 5×/10×, 50–40–40, SMART_EXIT 6%, paired hold
 
 ## Never modify (unless user explicitly requests a strategy change)
 

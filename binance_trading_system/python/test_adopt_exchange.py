@@ -11,6 +11,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 os.environ.setdefault("SCANNER_LONG_DELAY_MS", "0")
 os.environ.setdefault("SCANNER_EXEC", "0")
+os.environ.setdefault("SCANNER_RECOVERY_HEDGES", "1")  # these tests exercise the Long 1 / Long 2 ladder
+os.environ.setdefault("SCANNER_VARIANT", "sep_retrace07")
 
 from momentum_scanner import (  # noqa: E402
     LONG1_ADVERSE_PCT,
