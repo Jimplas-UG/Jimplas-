@@ -5,25 +5,23 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import { isBinanceProxyPath } from './binanceProxy';
+import { checkBinanceAccess } from './binanceAccess';
 
 const BINANCE_HTTP = (process.env.BINANCE_API_URL || 'http://127.0.0.1:8766').replace(/\/$/, '');
 const BINANCE_WS = BINANCE_HTTP.replace(/^http/i, 'ws');
 const BRIDGE_TOKEN = process.env.BRIDGE_TOKEN?.trim() ?? '';
-const DESK_KEY = process.env.DESK_API_KEY?.trim() ?? '';
 const UPSTREAM_RETRY_MS = [0, 50, 150, 400];
 
-function wsAuthOk(req: IncomingMessage, url: URL): boolean {
-  if (!DESK_KEY) return true;
-  const auth = req.headers.authorization ?? '';
-  if (auth === `Bearer ${DESK_KEY}`) return true;
-  const q = url.searchParams.get('token')?.trim();
-  return q === DESK_KEY;
+/** Same rule as HTTP: owner user JWT (?access_token= or X-User-Token), desk key only in rollout mode. */
+async function wsAuthOk(req: IncomingMessage, url: URL): Promise<boolean> {
+  return (await checkBinanceAccess(req, url)).ok;
 }
 
 function upstreamWsUrl(pathname: string, search: string): string {
   const rest = pathname.replace(/^\/v1\/binance/, '') || '/';
   const incoming = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   incoming.delete('token');
+  incoming.delete('access_token');
   if (BRIDGE_TOKEN) incoming.set('token', BRIDGE_TOKEN);
   const qs = incoming.toString();
   return `${BINANCE_WS}${rest}${qs ? `?${qs}` : ''}`;
@@ -41,12 +39,15 @@ export function attachBinanceWebSocketProxy(
     if (!isBinanceProxyPath(url.pathname) || !url.pathname.includes('/ws/')) {
       return;
     }
-    if (!wsAuthOk(req, url)) {
-      onUnauthorized(socket as Socket);
-      return;
-    }
+    void wsAuthOk(req, url).then((ok) => {
+      if (!ok) {
+        onUnauthorized(socket as Socket);
+        return;
+      }
+      upgrade();
+    }, () => onUnauthorized(socket as Socket));
 
-    wss.handleUpgrade(req, socket, head, (client) => {
+    const upgrade = () => wss.handleUpgrade(req, socket, head, (client) => {
       const target = upstreamWsUrl(url.pathname, url.search);
       let upstream: WebSocket | null = null;
       let closed = false;

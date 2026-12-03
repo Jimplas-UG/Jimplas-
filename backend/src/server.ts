@@ -10,6 +10,7 @@ import { canExecuteTrade } from '../broker/tradeExecutionGates';
 import { publicBlockReason } from '../security/publicLabels';
 import { handleValidationRoute } from './validationRoutes';
 import { handleBinanceProxy, isBinanceProxyPath } from './binanceProxy';
+import { binanceAccessMode, checkBinanceAccess, isLocalDevRequest } from './binanceAccess';
 import { attachBinanceWebSocketProxy } from './binanceWsProxy';
 import { handleAuthRoute, isAuthPath } from './auth/routes';
 import { isStrategyFreezeEnforced, mergeFrozenDeskCfg, verifyFrozenStrategy } from '../strategy/frozenProduction';
@@ -311,7 +312,8 @@ function sanitizeForClient(raw: ReturnType<typeof computeBilshenzSnapshot>, geoR
 }
 
 function authOk(req: http.IncomingMessage): boolean {
-  if (!API_KEY) return true;
+  // No key configured: loopback callers outside production only (S2 — was open to the whole LAN).
+  if (!API_KEY) return isLocalDevRequest(req);
   const h = req.headers.authorization ?? '';
   return h === `Bearer ${API_KEY}`;
 }
@@ -478,11 +480,12 @@ const server = http.createServer(async (req, res) => {
     if (await handleAuthRoute(req, res, urlEarly)) return;
   }
 
-  // Binance proxy — require desk-api auth when DESK_API_KEY is set (mobile sends Bearer via binanceHeaders).
+  // Binance proxy — the bridge trades the owner's account: owner user JWT required (S1).
   if (isBinanceProxyPath(urlEarly.pathname)) {
-    if (!authOk(req)) {
+    const access = await checkBinanceAccess(req, urlEarly);
+    if (!access.ok) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unauthorized' }));
+      res.end(JSON.stringify({ error: 'unauthorized', reason: access.reason }));
       return;
     }
     try {
@@ -593,7 +596,11 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`[desk-api] /v1/auth/* — user registration, login, JWT sessions`);
   console.log(`[desk-api] POST /v1/validation/event · GET /v1/validation/events · GET /v1/validation/freeze-status`);
   if (isStrategyFreezeEnforced()) console.log('[desk-api] STRATEGY_FREEZE=1 — locked production config');
-  if (!API_KEY) console.warn('[desk-api] WARNING: DESK_API_KEY not set — desk routes open on LAN');
+  if (!API_KEY) console.warn('[desk-api] WARNING: DESK_API_KEY not set — desk routes answer loopback only');
+  console.log(`[desk-api] /v1/binance/* auth mode=${binanceAccessMode()}`);
+  if (!process.env.BINANCE_OWNER_EMAILS?.trim() && !process.env.BINANCE_OWNER_USER_IDS?.trim()) {
+    console.warn('[desk-api] WARNING: BINANCE_OWNER_EMAILS / BINANCE_OWNER_USER_IDS empty — no user can reach the bridge');
+  }
   if (!process.env.AUTH_JWT_SECRET?.trim()) {
     console.warn('[desk-api] WARNING: AUTH_JWT_SECRET not set — dev-only JWT signing active');
   }

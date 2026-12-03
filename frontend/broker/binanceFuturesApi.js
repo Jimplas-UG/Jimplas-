@@ -14,6 +14,10 @@ function base(baseUrl) {
 export function binanceHeaders(baseUrl, extraHeaders = {}) {
   const headers = { ...extraHeaders };
   if (baseUrl.includes('/v1/binance')) {
+    // Owner JWT is what desk-api checks; the shared key only works during the rollout window.
+    const { getUserAccessToken } = require('../lib/userAccessToken');
+    const userToken = getUserAccessToken();
+    if (userToken) headers['X-User-Token'] = userToken;
     const { getDeskApiKey } = require('../lib/envConfig');
     const key = getDeskApiKey();
     if (key) headers.Authorization = `Bearer ${key}`;

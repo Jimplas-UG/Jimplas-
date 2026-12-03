@@ -1,7 +1,7 @@
 /**
  * Tick momentum scanner — REST snapshot + WebSocket live updates.
  */
-import { getBridgeToken, getDeskApiKey } from '../lib/envConfig';
+import { withWsAuth } from '../lib/wsAuth';
 import { resetWsBackoff, scheduleWsReconnect, startWsSilenceWatch } from '../lib/wsReconnect';
 import { binanceFetch } from './binanceFuturesApi';
 
@@ -17,10 +17,7 @@ export function scannerWsUrl(baseUrl) {
   const b = String(baseUrl || '').replace(/\/$/, '');
   const path = `${wsBase(b)}/ws/scanner`;
   const viaDesk = b.includes('/v1/binance');
-  const token = viaDesk ? getDeskApiKey() : getBridgeToken();
-  if (!token) return path;
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}token=${encodeURIComponent(token)}`;
+  return withWsAuth(path, viaDesk);
 }
 
 function normalizeSnapshot(data) {

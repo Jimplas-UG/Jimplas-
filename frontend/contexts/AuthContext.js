@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
+import { setUserAccessToken } from '../lib/userAccessToken';
 import {
   apiLoginEmail,
   apiLogout,
@@ -54,6 +55,11 @@ export function AuthProvider({ children }) {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const refreshTimer = useRef(null);
+
+  // Binance calls through desk-api need the owner's JWT; follow every login, refresh and logout.
+  useEffect(() => {
+    setUserAccessToken(accessToken);
+  }, [accessToken]);
 
   const applySession = useCallback(async (payload) => {
     if (!payload) return false;

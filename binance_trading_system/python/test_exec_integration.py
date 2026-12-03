@@ -57,6 +57,8 @@ def test_pending_triggers_short_order() -> None:
     coin.pct_15m = 6.0
     coin.retrace_pct = 0.8
     coin.highest_price = 1.26
+    coin.pct_24h = 25.0
+    coin.quote_vol_24h = 20_000_000.0
     sc._try_open_short_entry(coin)
     assert coin.status == STATUS_SHORT, f"expected SHORT got {coin.status}"
     assert len(conn.orders) >= 1, "order should be sent on qualification"

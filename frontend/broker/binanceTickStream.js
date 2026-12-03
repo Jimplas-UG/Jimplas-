@@ -1,7 +1,7 @@
 /**
  * Binance bridge WebSocket tick stream — replaces REST polling when available.
  */
-import { getBridgeToken, getDeskApiKey } from '../lib/envConfig';
+import { withWsAuth } from '../lib/wsAuth';
 import { resetWsBackoff, scheduleWsReconnect, startWsSilenceWatch } from '../lib/wsReconnect';
 
 function wsBase(httpBase) {
@@ -19,10 +19,7 @@ export function binanceTickWsUrl(baseUrl, symbol) {
     ? `${wsRoot}/ws/tick/${encodeURIComponent(symbol)}`
     : `${wsRoot}/ws/tick/${encodeURIComponent(symbol)}`;
   const viaDesk = b.includes('/v1/binance');
-  const token = viaDesk ? getDeskApiKey() : getBridgeToken();
-  if (!token) return path;
-  const sep = path.includes('?') ? '&' : '?';
-  return `${path}${sep}token=${encodeURIComponent(token)}`;
+  return withWsAuth(path, viaDesk);
 }
 
 /**

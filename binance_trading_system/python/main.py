@@ -33,7 +33,8 @@ from execution_engine import ExecutionSignal
 from leverage_policy import SHORT_LEVERAGE
 from app_config import ensure_valid_or_exit, load_settings
 from logging_setup import setup_logging
-from session_store import clear_binance_session, load_binance_session, save_binance_session
+from session_store import clear_binance_session, encryption_status, load_binance_session, save_binance_session
+from api_key_policy import check_api_key, connector_fetcher
 from frozen_strategy import verify_frozen_contract_or_raise
 from strategy_mode import strategy_mode_snapshot
 
@@ -638,12 +639,19 @@ class LoginBody(BaseModel):
     auto_detect_env: bool = True
 
 
+_KEY_REFUSED = "API key refused:"
+
+
 def _is_key_env_mismatch(err: str) -> bool:
+    if (err or "").startswith(_KEY_REFUSED):
+        return False  # policy refusal, not a testnet/mainnet mix-up — never retry on the other network
     return bool(re.search(r"invalid api-key|api-key format|signature|permissions|unauthorized", err or "", re.I))
 
 
 def _login_error_detail(err: str, testnet: bool) -> str:
     msg = err or "Binance login failed"
+    if msg.startswith(_KEY_REFUSED):
+        return msg
     if testnet:
         if re.search(r"invalid api-key|api-key format|signature|permissions", msg, re.I):
             msg = (
@@ -749,6 +757,8 @@ def health():
             ),
         ),
         "rest_cool_s": round(connector.rest_cooling_left(), 1),
+        # Phase 0 security state (no secrets): S3 session encryption, S4 last key check.
+        "security": {**encryption_status(), "api_key_check": dict(_last_key_check)},
     }
 
 
@@ -915,6 +925,22 @@ async def ws_scanner(websocket: WebSocket):
         pass
 
 
+_last_key_check: dict[str, Any] = {}
+
+
+def _refuse_unsafe_key(testnet: bool) -> str | None:
+    """S4: a mainnet key with withdrawals on (or unverifiable) is disconnected before any use."""
+    global _last_key_check
+    res = check_api_key(connector_fetcher(connector), testnet=testnet, paper=bool(connector.cfg.paper))
+    _last_key_check = res.as_dict()
+    if res.ok:
+        return None
+    log.error("%s %s", _KEY_REFUSED, res.reason)
+    connector.configure("", "", testnet)
+    connector._connected = False
+    return f"{_KEY_REFUSED} {res.reason}"
+
+
 def _attempt_binance_login(api_key: str, api_secret: str, testnet: bool) -> tuple[dict[str, Any] | None, str | None]:
     t0 = time.perf_counter()
     key = (api_key or "").strip()
@@ -960,6 +986,9 @@ def _attempt_binance_login(api_key: str, api_secret: str, testnet: bool) -> tupl
         acct = connector.account_info_light()
         connector._connected = acct is not None
         if acct is not None:
+            refused = _refuse_unsafe_key(testnet)
+            if refused:
+                return None, refused
             momentum_scanner.invalidate_session_cache()
             log.info(
                 "login ok env=%s latency_ms=%.0f bal=%s",
@@ -1125,6 +1154,9 @@ def api_attach():
             status_code=401,
             detail="Binance not configured — set BINANCE_API_KEY/SECRET or POST /api/login",
         )
+    refused = _refuse_unsafe_key(bool(connector.cfg.testnet))
+    if refused:
+        raise HTTPException(status_code=401, detail=refused)
     st = momentum_scanner.status()
     _flush_scanner_snapshot()
     return {
