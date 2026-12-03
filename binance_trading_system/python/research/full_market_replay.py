@@ -1,5 +1,10 @@
 """Full-market replay of short_first_v1 with switches for each audited behaviour.
-Mirrors momentum_scanner state machine (live) on 1m bars. Research only."""
+Mirrors momentum_scanner state machine (live) on 1m bars. Research only.
+
+Caution: 1m bars overstate this strategy. Live shorts the first 0.7% dip seen on 1-second ticks; a 1m bar
+enters under the bar's final high. Sep 11 - Nov 9 2026 this method showed a profit where the 1-second replay
+showed a loss. Trust research/tick_replay (see its README) over any number from here.
+"""
 import os, glob, sys, json, numpy as np, numba as nb, datetime as D
 T0=int(D.datetime(2026,9,1,tzinfo=D.timezone.utc).timestamp()*1000)
 NB=int((D.datetime(2026,11,1,tzinfo=D.timezone.utc).timestamp()*1000-T0)//60000)

@@ -5,6 +5,10 @@ Same window/symbols as exhaustion research for apples-to-apples comparison.
 Does NOT change live trading.
 
   python run_short_first_backtest.py --days 45 --partition 100 --equity 100
+
+Caution: 1m bars overstate this strategy. Live shorts the first 0.7% dip seen on 1-second ticks; a 1m bar
+enters under the bar's final high. Sep 11 - Nov 9 2026 this method showed a profit where the 1-second replay
+showed a loss. Trust research/tick_replay (see its README) over any number from here.
 """
 
 from __future__ import annotations

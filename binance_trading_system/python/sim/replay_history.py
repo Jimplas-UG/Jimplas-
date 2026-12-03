@@ -13,6 +13,10 @@ Coins are fed only around real moves (15m gain of 4% or more, with 25 bars befor
 plus whichever coin holds a position. Everything else cannot qualify at the 5% gate.
 
 Assumptions: taker 0.04%, 2 bps spread, slippage from --slip-bps, funding 0.01% per 8h.
+
+Caution: 1m bars overstate this strategy. Live shorts the first 0.7% dip seen on 1-second ticks; a 1m bar
+enters under the bar's final high. Sep 11 - Nov 9 2026 this method showed a profit where the 1-second replay
+showed a loss. Trust research/tick_replay (see its README) over any number from here.
 """
 from __future__ import annotations
 
@@ -70,6 +74,45 @@ def bar_ticks(o: float, h: float, low: float, c: float) -> list[float]:
         steps = min(24, max(1, int(abs(b / a - 1) / 0.0015)))
         out += [a + (b - a) * (i + 1) / steps for i in range(steps)]
     return out
+
+
+def episodes(sim) -> list[dict]:
+    """One row per flat-to-flat episode per coin, from the full fill list. Net is after fees."""
+    fee_rate = sim.ex.taker_fee
+    closes = sorted(sim.log.closes)
+    defers = sorted(sim.log.defers)
+    held: dict[tuple[str, str], float] = {}
+    live: dict[str, dict] = {}
+    rows = []
+    for f in sim.ex.fills:
+        sym = f["symbol"]
+        ep = live.setdefault(sym, {"symbol": sym, "t0": f["t"], "pnl": 0.0, "fees": 0.0, "hedged": False, "legs": 0})
+        ep["pnl"] += f["pnl"]
+        ep["fees"] += f["px"] * f["qty"] * fee_rate
+        key = (sym, f["ps"])
+        if f["action"] == "OPEN":
+            held[key] = held.get(key, 0.0) + f["qty"]
+            ep["legs"] += 1
+            ep["hedged"] |= f["ps"] == "LONG"
+        else:
+            held[key] = held.get(key, 0.0) - f["qty"]
+            if f["action"] == "LIQUIDATION":
+                ep["liquidated"] = True
+        if all(held.get((sym, ps), 0.0) <= 1e-9 for ps in ("LONG", "SHORT")):
+            ep["t1"] = f["t"]
+            why = [c[2] for c in closes if c[1] == sym and ep["t0"] <= c[0] <= f["t"] + 120]
+            ep["reason"] = why[-1] if why else ("LIQUIDATION" if ep.get("liquidated") else f["action"])
+            ep["deferred"] = any(d[1] == sym and ep["t0"] <= d[0] <= f["t"] for d in defers)
+            ep["net"] = ep["pnl"] - ep["fees"]
+            ep["day"] = dt.datetime.fromtimestamp(f["t"], dt.timezone.utc).strftime("%Y-%m-%d")
+            ep["hold_min"] = (f["t"] - ep["t0"]) / 60
+            rows.append(ep)
+            del live[sym]
+    for sym, ep in live.items():
+        ep["reason"] = "STILL_OPEN"
+        ep["net"] = ep["pnl"] - ep["fees"]
+        rows.append(ep)
+    return rows
 
 
 def main() -> int:
@@ -143,6 +186,8 @@ def main() -> int:
         daily[key] = sim.ex.equity() - sim.ex.start_wallet
 
     out = sim.summary()
+    out["episodes"] = episodes(sim)
+    out["defer_events"] = len(sim.log.defers)
     out.update(
         {
             "start": a.start, "end": a.end, "slip_bps": a.slip_bps, "coins": len(syms),

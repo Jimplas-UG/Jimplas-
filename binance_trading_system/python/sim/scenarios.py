@@ -18,6 +18,36 @@ CORE = [(1200, 1.0), (360, 1.08), (40, 1.0715), (240, 1.0715), (120, 1.093), (12
         (200, 1.115), (600, 1.05), (1800, 1.02), (1200, 1.02)]
 
 
+# Naked winner: Short near 1596s, no +2% adverse, SHORT_TP exit near 2218s. Since 5f0db6b the CORE path no
+# longer exits at 3136s (a net-red hedged SHORT_TP is deferred), so exit-dependent checks use this path.
+NAKED_TP = [(1200, 1.0), (360, 1.08), (40, 1.0715), (240, 1.0715), (600, 1.03), (1800, 1.03)]
+
+
+def naked_tp_ticks() -> list[tuple[float, str, float]]:
+    a = path(T0, 1.0, NAKED_TP, noise=0.0002)
+    n = int(a[-1][0] - T0)
+    b = path(T0, 2.0, [(n, 2.0)], noise=0.0002, seed=2)
+    return merge((A, a), (B, b))
+
+
+def hedges_off_plain_short(code: str) -> Sim:
+    """Default live config: no recovery longs. The CORE path (+4% then -4.8%) must give one short,
+    no LONG order at +2% / +4%, and a SHORT_TP exit."""
+    os.environ["SCANNER_RECOVERY_HEDGES"] = "0"
+    s = Sim(code, [A, B], testnet=False)
+    s.boot()
+    s.run(core_ticks())
+    longs = [r["t"] for r in s.ex.order_log if r["ps"] == "LONG"]
+    shorts = [r["t"] for r in s.ex.order_log if r["ps"] == "SHORT" and r["side"] == "SELL" and r["type"] == "MARKET"]
+    if longs:
+        s.exceptions.append(f"hedge_opened_with_hedges_off:{longs[:3]}")
+    if len(shorts) != 1:
+        s.exceptions.append(f"expected_one_short:{shorts}")
+    if s.log.exits.get("SHORT_TP") != 1:
+        s.exceptions.append(f"expected_short_tp:{s.log.exits}")
+    return s
+
+
 def core_ticks(extra: list[tuple[float, float]] | None = None) -> list[tuple[float, str, float]]:
     a = path(T0, 1.0, CORE + (extra or []), noise=0.0002)
     n = int(a[-1][0] - T0)
@@ -234,7 +264,9 @@ def cooldown_survives(code: str) -> Sim:
         if not x.sc._in_entry_cooldown(A):
             x.exceptions.append("cooldown_lost_on_restart")
 
-    s.run(core_ticks(), hooks=[(3150, check)])
+    s.run(naked_tp_ticks(), hooks=[(2240, check)])
+    if s.log.exits.get("SHORT_TP") != 1:
+        s.exceptions.append(f"no_exit_before_restart:{s.log.exits}")
     return s
 
 
@@ -276,9 +308,9 @@ def breaker_keeps_exits(code: str) -> Sim:
         if x.ex.pos.get((A, "SHORT")) is None:
             x.exceptions.append("position_missing_before_trip")
 
-    s.run(core_ticks(), hooks=[(3100, trip)])
+    s.run(naked_tp_ticks(), hooks=[(2190, trip)])
     closes = [r["t"] for r in s.ex.order_log if r["ps"] == "SHORT" and r["side"] == "BUY" and r["type"] == "MARKET"]
-    if closes != [3136.0]:
+    if closes != [2218.0]:
         s.exceptions.append(f"exit_changed_by_breaker:{closes}")
     return s
 
@@ -776,3 +808,6 @@ def dump(s: Sim, name: str, out_path: str) -> None:
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump({"name": name, "summary": s.summary(), "trace": s.trace(), "boot": s.boot_recovery,
                    "log_tail": [r[1:] for r in s.log.rows[-40:]]}, fh)
+
+
+register("hedges.off_is_plain_short", "hedges", hedges_off_plain_short)
