@@ -4,12 +4,13 @@
   python deploy/scripts/deploy-band-20-40.py         # refuses if a position is open
   python deploy/scripts/deploy-band-20-40.py --force # deploy even with a position open
 """
+import os
 import sys
 from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = os.environ.get("VPS_HOST", "159.223.29.223")
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE = "/opt/bilshenz/binance_trading_system/python"
@@ -101,6 +102,7 @@ def run(c, cmd, timeout=240):
 
 
 def main():
+    print("VPS_HOST", HOST)
     pkey = paramiko.Ed25519Key.from_private_key_file(str(KEY))
     c = paramiko.SSHClient()
     c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
