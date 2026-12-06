@@ -49,6 +49,10 @@ fi
 pin_default BINANCE_ROUTE_AUTH owner_jwt_or_desk_key
 pin_default BINANCE_REQUIRE_IP_RESTRICT 0
 pin_default BINANCE_OWNER_EMAILS ""
+pin_default SUBSCRIPTIONS_ENFORCED 0
+pin_default PAYMENTS_LIVE_ENABLED 0
+pin_default PAYMENTS_PROVIDER sandbox
+pin_default USDT_PAYMENTS_PROVIDER sandbox
 pin LOG_DIR /var/log/bilshenz
 pin HOST 0.0.0.0
 pin PORT 8766

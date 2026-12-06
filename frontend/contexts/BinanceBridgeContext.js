@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { getBinanceApiUrl } from '../lib/envConfig';
+import { getBinanceApiUrl, getDeskApiUrl } from '../lib/envConfig';
+import { phoneBinanceUrl } from '../lib/deskBinanceUrl';
 import { fetchBinanceSession, pickReachableBinanceBridgeUrl, binanceFetch } from '../broker/binanceFuturesApi';
 import {
   getDefaultBinanceBridgeUrl,
@@ -23,7 +24,7 @@ const STORAGE_BINANCE_BASE = '@bilshenz_v1/binanceApiBaseUrl';
 const STORAGE_BINANCE_CONNECTED = '@bilshenz_v1/binanceApiConnected';
 const STORAGE_BINANCE_URL_REV = '@bilshenz_v1/binanceApiUrlRev';
 /** Bump when default VPS host changes — forces phone off stale AsyncStorage URLs. */
-const BINANCE_URL_REV = '4-fra';
+const BINANCE_URL_REV = '5-desk-proxy';
 const HEALTH_TIMEOUT_MS = 8000;
 const RESTORE_TIMEOUT_MS = 20000;
 const SESSION_TIMEOUT_MS = 10000;
@@ -183,7 +184,7 @@ export function BinanceBridgeProvider({ children }) {
   }, [getCachedCreds]);
 
   const setBaseUrl = useCallback((url) => {
-    const v = String(url || '').replace(/\/$/, '');
+    const v = phoneBinanceUrl(getDeskApiUrl(), String(url || '').replace(/\/$/, ''));
     setBaseUrlState(v);
     AsyncStorage.multiSet([
       [STORAGE_BINANCE_BASE, v],

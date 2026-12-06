@@ -10,7 +10,13 @@ import { canExecuteTrade } from '../broker/tradeExecutionGates';
 import { publicBlockReason } from '../security/publicLabels';
 import { handleValidationRoute } from './validationRoutes';
 import { handleBinanceProxy, isBinanceProxyPath } from './binanceProxy';
-import { binanceAccessMode, checkBinanceAccess, isLocalDevRequest } from './binanceAccess';
+import { binanceAccessMode, checkBinanceAccess, isLocalDevRequest, multiuserEnabled, usesPersonalWorker } from './binanceAccess';
+import { connectWorker, getWorker, stopWorker, workerHttpBase, workerWsBase } from './supervisorClient';
+import { handleBillingRoute, isBillingPath } from './billing/routes';
+import { checkEntryAllowed, EntitlementWatcher, isEntryRoute, subscriptionsEnforced } from './billing/enforcement';
+import { billingConfigured, migrate } from './billing/db';
+import { initProvidersFromEnv } from './billing/providers';
+import { expireDue, queueExpiryNotices, reconcilePending } from './billing/service';
 import { attachBinanceWebSocketProxy } from './binanceWsProxy';
 import { handleAuthRoute, isAuthPath } from './auth/routes';
 import { isStrategyFreezeEnforced, mergeFrozenDeskCfg, verifyFrozenStrategy } from '../strategy/frozenProduction';
@@ -102,9 +108,9 @@ h1{font-size:1.25rem;margin:0 0 8px}
 </style></head><body>
 <div class="card">
 <h1>Bilshenz v${version}</h1>
-<p class="sub">${ready ? 'Fresh release APK ready to install.' : 'APK build in progress — refresh in a few minutes.'}</p>
+<p class="sub">${ready ? 'Install on your phone, create your own login, then connect your Binance Futures API. Each trader has a separate book.' : 'APK build in progress — refresh in a few minutes.'}</p>
 <a class="btn ${ready ? 'ok' : 'off'}" href="${apkHref}">${ready ? 'Download &amp; install APK' : 'APK not ready yet'}</a>
-<p class="meta">Build: ${build}<br/>Uninstall any old Bilshenz app first.</p>
+<p class="meta">Build: ${build}<br/>Uninstall any old Bilshenz app first. Do not share API keys between phones.</p>
 </div></body></html>`;
   res.writeHead(ready ? 200 : 503, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -362,8 +368,11 @@ const server = http.createServer(async (req, res) => {
   if (allowOrigin !== '*') {
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Bridge-Token');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type, Authorization, X-Bridge-Token, X-User-Token',
+  );
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '1; mode=block');
@@ -480,7 +489,12 @@ const server = http.createServer(async (req, res) => {
     if (await handleAuthRoute(req, res, urlEarly)) return;
   }
 
-  // Binance proxy — the bridge trades the owner's account: owner user JWT required (S1).
+  // Subscriptions and payments (own auth: user JWT, admin allowlist, signed provider callbacks).
+  if (isBillingPath(urlEarly.pathname)) {
+    if (await handleBillingRoute(req, res, urlEarly)) return;
+  }
+
+  // Binance proxy — owner JWT on the singleton desk; any verified JWT when MULTIUSER_ENABLED.
   if (isBinanceProxyPath(urlEarly.pathname)) {
     const access = await checkBinanceAccess(req, urlEarly);
     if (!access.ok) {
@@ -488,8 +502,82 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ error: 'unauthorized', reason: access.reason }));
       return;
     }
+    // Subscription gate on entry routes only; views and closes always pass.
+    const subscriptionGate = async (method: string, bridgePath: string, body: Buffer | undefined) =>
+      isEntryRoute(method, bridgePath, body) ? checkEntryAllowed(access.userId) : null;
+    const personal = usesPersonalWorker(access);
+    const preflight = personal
+      ? async (method: string, bridgePath: string, body: Buffer | undefined) => {
+          if (!access.userId) return { ok: true as const };
+          if (method === 'POST' && (bridgePath === '/api/login' || bridgePath === '/api/attach')) {
+            let parsed: { api_key?: string; api_secret?: string; testnet?: boolean } = {};
+            try {
+              parsed = JSON.parse(body?.toString('utf8') || '{}') as typeof parsed;
+            } catch {
+              return {
+                ok: false,
+                http: 400,
+                payload: { ok: false, error: 'invalid_json' },
+              };
+            }
+            try {
+              const w = await connectWorker({
+                userId: access.userId,
+                apiKey: String(parsed.api_key || ''),
+                apiSecret: String(parsed.api_secret || ''),
+                testnet: parsed.testnet !== false,
+              });
+              if (!w.ok || !w.port) {
+                const http = w.reason === 'api_key_in_use' ? 409 : w.reason === 'worker_limit' ? 429 : 503;
+                return {
+                  ok: false,
+                  http,
+                  payload: { ok: false, error: 'connect_failed', reason: w.reason || 'supervisor_error' },
+                };
+              }
+              return { ok: true as const, baseUrl: workerHttpBase(w.port) };
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : String(e);
+              return {
+                ok: false,
+                http: 503,
+                payload: { ok: false, error: 'supervisor_unreachable', reason: msg },
+              };
+            }
+          }
+          try {
+            const w = await getWorker(access.userId);
+            if (!w?.port) {
+              return {
+                ok: false,
+                http: 409,
+                payload: { ok: false, error: 'not_connected', reason: 'connect_binance_first' },
+              };
+            }
+            return { ok: true as const, baseUrl: workerHttpBase(w.port) };
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            return {
+              ok: false,
+              http: 503,
+              payload: { ok: false, error: 'supervisor_unreachable', reason: msg },
+            };
+          }
+        }
+      : undefined;
+    const onAfter = personal
+      ? async (method: string, bridgePath: string, status: number) => {
+          if (access.userId && method === 'POST' && bridgePath === '/api/logout' && status < 500) {
+            try {
+              await stopWorker(access.userId, true);
+            } catch {
+              /* worker already gone */
+            }
+          }
+        }
+      : undefined;
     try {
-      if (await handleBinanceProxy(req, res, urlEarly)) return;
+      if (await handleBinanceProxy(req, res, urlEarly, subscriptionGate, { preflight, onAfter })) return;
     } catch {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ detail: 'Binance bridge unreachable. Ensure Bilshenz-Binance-API is running.' }));
@@ -571,10 +659,23 @@ const server = http.createServer(async (req, res) => {
 });
 
 // Bind 0.0.0.0 so mobile app can reach VPS; Binance bridge stays on 127.0.0.1 or LAN.
-attachBinanceWebSocketProxy(server, (socket) => {
-  socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
-  socket.destroy();
-});
+attachBinanceWebSocketProxy(
+  server,
+  (socket) => {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+  },
+  multiuserEnabled()
+    ? async (req, url) => {
+        const access = await checkBinanceAccess(req, url);
+        if (!usesPersonalWorker(access) || !access.userId) {
+          return (process.env.BINANCE_API_URL || 'http://127.0.0.1:8766').replace(/^http/i, 'ws').replace(/\/$/, '');
+        }
+        const w = await getWorker(access.userId);
+        return w?.port ? workerWsBase(w.port) : null;
+      }
+    : undefined,
+);
 
 const isProductionDesk =
   process.env.PRODUCTION_MODE === '1' || process.env.NODE_ENV === 'production';
@@ -597,11 +698,44 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log(`[desk-api] POST /v1/validation/event · GET /v1/validation/events · GET /v1/validation/freeze-status`);
   if (isStrategyFreezeEnforced()) console.log('[desk-api] STRATEGY_FREEZE=1 — locked production config');
   if (!API_KEY) console.warn('[desk-api] WARNING: DESK_API_KEY not set — desk routes answer loopback only');
-  console.log(`[desk-api] /v1/binance/* auth mode=${binanceAccessMode()}`);
-  if (!process.env.BINANCE_OWNER_EMAILS?.trim() && !process.env.BINANCE_OWNER_USER_IDS?.trim()) {
+  console.log(`[desk-api] /v1/binance/* auth mode=${binanceAccessMode()} multiuser=${multiuserEnabled() ? 'on' : 'off'}`);
+  if (multiuserEnabled()) {
+    console.log('[desk-api] MULTIUSER_ENABLED=1 — verified JWTs route to per-trader workers via supervisor');
+  } else if (!process.env.BINANCE_OWNER_EMAILS?.trim() && !process.env.BINANCE_OWNER_USER_IDS?.trim()) {
     console.warn('[desk-api] WARNING: BINANCE_OWNER_EMAILS / BINANCE_OWNER_USER_IDS empty — no user can reach the bridge');
   }
   if (!process.env.AUTH_JWT_SECRET?.trim()) {
     console.warn('[desk-api] WARNING: AUTH_JWT_SECRET not set — dev-only JWT signing active');
   }
+  void startBilling();
 });
+
+/** Subscriptions: migrate, register the payment provider, run the background jobs. */
+async function startBilling(): Promise<void> {
+  if (!billingConfigured()) {
+    console.warn(
+      `[desk-api] billing off (DATABASE_URL not set)${subscriptionsEnforced() ? ' — SUBSCRIPTIONS_ENFORCED=1 blocks all new entries' : ''}`,
+    );
+  } else {
+    try {
+      const applied = await migrate();
+      initProvidersFromEnv();
+      console.log(`[desk-api] billing on — migrations applied: ${applied.join(', ') || 'none'}; provider=${process.env.PAYMENTS_PROVIDER || 'sandbox'}`);
+      const jobs = async () => {
+        try {
+          await reconcilePending();
+          await expireDue();
+          await queueExpiryNotices();
+        } catch (e) {
+          console.error('[billing] jobs', e instanceof Error ? e.message : e);
+        }
+      };
+      void jobs();
+      setInterval(jobs, 60_000).unref();
+    } catch (e) {
+      console.error('[desk-api] billing start failed:', e instanceof Error ? e.message : e);
+    }
+  }
+  console.log(`[desk-api] subscriptions enforced=${subscriptionsEnforced() ? 'yes' : 'no'}`);
+  new EntitlementWatcher(process.env.BINANCE_API_URL || 'http://127.0.0.1:8766', process.env.BRIDGE_TOKEN?.trim() ?? '').start();
+}

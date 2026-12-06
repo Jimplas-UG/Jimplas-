@@ -56,7 +56,7 @@ export function AuthProvider({ children }) {
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const refreshTimer = useRef(null);
 
-  // Binance calls through desk-api need the owner's JWT; follow every login, refresh and logout.
+  // Binance calls through desk-api use this user's JWT so each APK login maps to their own keys.
   useEffect(() => {
     setUserAccessToken(accessToken);
   }, [accessToken]);

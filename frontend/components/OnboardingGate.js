@@ -66,9 +66,9 @@ export default function OnboardingGate({ visible, onComplete, onOpenProfile }) {
           <Text style={[styles.kicker, { color: C.gold }]}>BSV3.2 · BINANCE FUTURES</Text>
           <Text style={[styles.headline, { color: C.goldL }]}>Welcome to your trading desk</Text>
           <ScrollView style={styles.scroll} showsVerticalScrollIndicator={false}>
-            <Step n={1} title="Confirm server bridge" body="App should use http://159.223.29.223:8766 (Frankfurt VPS). Settings → Advanced if needed." C={C} />
-            <Step n={2} title="Connect mainnet keys" body="Profile / Settings → MAINNET → paste Binance USDT-M Futures API key + secret → Connect." C={C} />
-            <Step n={3} title="Verify scanner" body="Scanner shows live USDT-M momentum when the bridge is connected." C={C} />
+            <Step n={1} title="Create your account" body="Sign in on this phone. Each trader has their own login — your Binance book is not shared." C={C} />
+            <Step n={2} title="Connect YOUR Binance API" body="Profile → paste your USDT-M Futures API key + secret (withdrawals off) → Connect." C={C} />
+            <Step n={3} title="Your scanner only" body="Positions and history on this phone are your account. Other traders connect their own keys the same way." C={C} />
             <View style={[styles.probe, { borderColor: C.border, backgroundColor: C.panel2 }]}>
               <Text style={[styles.probeLbl, { color: C.dim }]}>BRIDGE CHECK</Text>
               {busy ? (

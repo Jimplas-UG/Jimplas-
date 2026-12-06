@@ -13,10 +13,9 @@ module.exports = ({ config }) => {
   const deskApiUrl = stripSlash(process.env.EXPO_PUBLIC_DESK_API_URL || `http://${lanIp}:8791`);
   const deskApiKey = process.env.EXPO_PUBLIC_DESK_API_KEY || '';
   const binanceApiUrl = stripSlash(
-    process.env.EXPO_PUBLIC_BINANCE_API_URL ||
-      (deskApiUrl.includes('127.0.0.1') || deskApiUrl.includes('localhost')
-        ? `http://${lanIp}:8766`
-        : `${deskApiUrl.replace(/\/$/, '')}/v1/binance`),
+    process.env.EXPO_PUBLIC_BINANCE_API_URL && String(process.env.EXPO_PUBLIC_BINANCE_API_URL).includes('/v1/binance')
+      ? process.env.EXPO_PUBLIC_BINANCE_API_URL
+      : `${deskApiUrl.replace(/\/$/, '')}/v1/binance`,
   );
   const bridgeToken = process.env.EXPO_PUBLIC_BRIDGE_TOKEN || '';
   const googleClientId = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID || '';

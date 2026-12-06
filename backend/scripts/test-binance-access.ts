@@ -14,6 +14,7 @@ process.env.AUTH_JWT_SECRET = 'test-secret-for-binance-access-0123456789';
 process.env.DESK_API_KEY = 'desk-key-under-test';
 delete process.env.PRODUCTION_MODE;
 delete process.env.NODE_ENV;
+process.env.MULTIUSER_ENABLED = '0';
 
 async function main() {
   const store = await import('../src/auth/store');
@@ -78,6 +79,38 @@ async function main() {
   await check('no desk key: LAN caller denied (S2)', req({}, '192.168.1.20'), u(), false);
   process.env.PRODUCTION_MODE = '1';
   await check('no desk key + production: loopback denied', req({}, '127.0.0.1'), u(), false);
+
+  delete process.env.PRODUCTION_MODE;
+  process.env.DESK_API_KEY = 'desk-key-under-test';
+  process.env.BINANCE_OWNER_EMAILS = 'OWNER@example.test';
+  process.env.MULTIUSER_ENABLED = '1';
+  await check('multiuser: non-owner verified JWT allowed', req({ 'x-user-token': otherTok }), u(), true);
+  await check('multiuser: owner JWT still allowed', req({ authorization: `Bearer ${ownerTok}` }), u(), true);
+  const ownerVia = await access.checkBinanceAccess(req({ authorization: `Bearer ${ownerTok}` }), u());
+  if (ownerVia.via !== 'owner_jwt') {
+    failed++;
+    console.log(`FAIL multiuser owner stays on singleton desk -> via=${ownerVia.via}`);
+  } else {
+    console.log('OK   multiuser owner via=owner_jwt (singleton desk, not a worker)');
+  }
+  process.env.BINANCE_ROUTE_AUTH = 'owner_jwt_or_desk_key';
+  await check('multiuser: shared desk key cannot map to a worker', req({ authorization: 'Bearer desk-key-under-test' }), u(), false);
+  const unverified = store.createUser({
+    email: 'raw@example.test', phone: null, fullName: 'Raw', passwordHash: null, emailVerified: false,
+    phoneVerified: false, avatarUrl: null, providers: {}, termsAcceptedAt: null,
+  });
+  const unverifiedTok = await jwt.signAccessToken(unverified.id, unverified.email);
+  await check('multiuser: unverified signed-in JWT can connect', req({ 'x-user-token': unverifiedTok }), u(), true);
+  const gotOther = await access.checkBinanceAccess(req({ 'x-user-token': otherTok }), u());
+  if (gotOther.via !== 'user_jwt' || gotOther.userId !== other.id) {
+    failed++;
+    console.log(`FAIL multiuser via/userId -> via=${gotOther.via} userId=${gotOther.userId}`);
+  } else {
+    console.log('OK   multiuser via=user_jwt and userId is the caller');
+  }
+  process.env.MULTIUSER_ENABLED = '0';
+  delete process.env.BINANCE_ROUTE_AUTH;
+  await check('flag off: non-owner denied again', req({ 'x-user-token': otherTok }), u(), false);
 
   fs.rmSync(dir, { recursive: true, force: true });
   if (failed) {

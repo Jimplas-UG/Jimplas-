@@ -55,7 +55,7 @@ export default function RegisterScreen({ onLogin }) {
     <AuthShell>
       <View style={st.card}>
         <Text style={st.title}>Create account</Text>
-        <Text style={st.subtitle}>Institutional-grade access to BSV32 trading desk.</Text>
+        <Text style={st.subtitle}>Create your login, then connect your own Binance Futures API. Other traders cannot see your book.</Text>
 
         <Text style={st.label}>Full name</Text>
         <TextInput

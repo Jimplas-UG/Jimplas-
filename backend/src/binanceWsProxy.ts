@@ -12,24 +12,23 @@ const BINANCE_WS = BINANCE_HTTP.replace(/^http/i, 'ws');
 const BRIDGE_TOKEN = process.env.BRIDGE_TOKEN?.trim() ?? '';
 const UPSTREAM_RETRY_MS = [0, 50, 150, 400];
 
-/** Same rule as HTTP: owner user JWT (?access_token= or X-User-Token), desk key only in rollout mode. */
-async function wsAuthOk(req: IncomingMessage, url: URL): Promise<boolean> {
-  return (await checkBinanceAccess(req, url)).ok;
-}
+export type WsUpstreamBase = (req: IncomingMessage, url: URL) => Promise<string | null>;
 
-function upstreamWsUrl(pathname: string, search: string): string {
+function upstreamWsUrl(pathname: string, search: string, wsBase = BINANCE_WS): string {
   const rest = pathname.replace(/^\/v1\/binance/, '') || '/';
   const incoming = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   incoming.delete('token');
   incoming.delete('access_token');
   if (BRIDGE_TOKEN) incoming.set('token', BRIDGE_TOKEN);
   const qs = incoming.toString();
-  return `${BINANCE_WS}${rest}${qs ? `?${qs}` : ''}`;
+  const base = wsBase.replace(/\/$/, '');
+  return `${base}${rest}${qs ? `?${qs}` : ''}`;
 }
 
 export function attachBinanceWebSocketProxy(
   server: Server,
   onUnauthorized: (socket: Socket) => void,
+  resolveBase?: WsUpstreamBase,
 ): void {
   const wss = new WebSocketServer({ noServer: true });
 
@@ -39,16 +38,29 @@ export function attachBinanceWebSocketProxy(
     if (!isBinanceProxyPath(url.pathname) || !url.pathname.includes('/ws/')) {
       return;
     }
-    void wsAuthOk(req, url).then((ok) => {
-      if (!ok) {
+    void (async () => {
+      const access = await checkBinanceAccess(req, url);
+      if (!access.ok) {
         onUnauthorized(socket as Socket);
         return;
       }
-      upgrade();
-    }, () => onUnauthorized(socket as Socket));
+      let wsBase = BINANCE_WS;
+      if (resolveBase) {
+        const got = await resolveBase(req, url);
+        if (!got) {
+          try {
+            socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+          } catch { /* ignore */ }
+          socket.destroy();
+          return;
+        }
+        wsBase = got;
+      }
+      upgrade(wsBase);
+    })().catch(() => onUnauthorized(socket as Socket));
 
-    const upgrade = () => wss.handleUpgrade(req, socket, head, (client) => {
-      const target = upstreamWsUrl(url.pathname, url.search);
+    const upgrade = (wsBase: string) => wss.handleUpgrade(req, socket, head, (client) => {
+      const target = upstreamWsUrl(url.pathname, url.search, wsBase);
       let upstream: WebSocket | null = null;
       let closed = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;

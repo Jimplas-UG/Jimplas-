@@ -73,7 +73,9 @@ def _write_atomic(path: Path, data: bytes) -> None:
         pass
 
 
-def save_binance_session(api_key: str, api_secret: str, testnet: bool) -> None:
+def save_binance_session(
+    api_key: str, api_secret: str, testnet: bool, path: str | Path | None = None
+) -> None:
     key = (api_key or "").strip()
     secret = (api_secret or "").strip()
     if not key or not secret:
@@ -102,7 +104,7 @@ def save_binance_session(api_key: str, api_secret: str, testnet: bool) -> None:
         },
         separators=(",", ":"),
     ).encode("utf-8")
-    path = _session_path()
+    path = Path(path) if path is not None else _session_path()
     try:
         _write_atomic(path, envelope)
         log.info("Binance session persisted encrypted (%s, kid=%s)", path, _key_id(aead))
@@ -148,8 +150,8 @@ def _load_v2(envelope: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
 
-def load_binance_session() -> dict[str, Any] | None:
-    path = _session_path()
+def load_binance_session(path: str | Path | None = None) -> dict[str, Any] | None:
+    path = Path(path) if path is not None else _session_path()
     if not path.is_file():
         return None
     try:
@@ -161,7 +163,9 @@ def load_binance_session() -> dict[str, Any] | None:
             data = _load_v1(envelope)
             if data and data.get("api_key") and data.get("api_secret"):
                 if _aead_key() is not None:
-                    save_binance_session(data["api_key"], data["api_secret"], bool(data.get("testnet")))
+                    save_binance_session(
+                        data["api_key"], data["api_secret"], bool(data.get("testnet")), path=path
+                    )
                     log.info("legacy Binance session migrated to AES-256-GCM")
                 else:
                     log.error(
@@ -179,8 +183,8 @@ def load_binance_session() -> dict[str, Any] | None:
         return None
 
 
-def clear_binance_session() -> None:
-    path = _session_path()
+def clear_binance_session(path: str | Path | None = None) -> None:
+    path = Path(path) if path is not None else _session_path()
     try:
         if path.is_file():
             # Overwrite before unlinking so the ciphertext does not linger in the same blocks.

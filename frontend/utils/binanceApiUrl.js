@@ -1,4 +1,5 @@
 import { getBinanceApiUrl, getDeskApiUrl, isVpsDeployed } from '../lib/envConfig';
+import { isRawSingletonBridge } from '../lib/deskBinanceUrl';
 import { getMetroLanHost, isLocalhostApiUrl, rewriteLocalhostBridgeUrl } from './bridgeLanUrl';
 
 /** Known-dead / placeholder hosts that must never stick in AsyncStorage. */
@@ -8,15 +9,13 @@ const OBSOLETE_HOST_RE =
 export function isObsoleteBridgeUrl(url) {
   const u = String(url || '').trim();
   if (!u) return true;
-  if (isLocalhostApiUrl(u)) return true;
+  if (isRawSingletonBridge(u)) return true;
+  if (isLocalhostApiUrl(u) && !u.includes('/v1/binance')) return true;
   return OBSOLETE_HOST_RE.test(u);
 }
 
-/** Best Binance bridge URL for this device (baked VPS → desk proxy → LAN). */
+/** Best Binance bridge URL for this device — desk /v1/binance so each APK user is isolated. */
 export function getDefaultBinanceBridgeUrl(port = 8766) {
-  const env = process.env.EXPO_PUBLIC_BINANCE_API_URL?.trim();
-  if (env && !isObsoleteBridgeUrl(env)) return env.replace(/\/$/, '');
-
   const baked = getBinanceApiUrl();
   if (baked && !isObsoleteBridgeUrl(baked)) return baked.replace(/\/$/, '');
 
@@ -26,7 +25,7 @@ export function getDefaultBinanceBridgeUrl(port = 8766) {
   }
 
   const lan = getMetroLanHost();
-  if (lan) return `http://${lan}:${port}`;
+  if (lan) return `http://${lan}:8791/v1/binance`;
 
   return `http://127.0.0.1:${port}`;
 }
@@ -54,19 +53,11 @@ export function binanceBridgeUrlCandidates(preferred = '') {
   const desk = getDeskApiUrl();
   if (desk && !isObsoleteBridgeUrl(desk)) {
     push(`${desk.replace(/\/$/, '')}/v1/binance`);
-    // Direct bridge sibling of desk host
-    try {
-      const host = desk.replace(/^https?:\/\//i, '').split('/')[0].split(':')[0];
-      if (host) push(`http://${host}:8766`);
-    } catch {
-      /* ignore */
-    }
   }
 
   if (!isVpsDeployed()) {
     const lan = getMetroLanHost();
     if (lan) {
-      push(`http://${lan}:8766`);
       push(`http://${lan}:8791/v1/binance`);
     }
   }
@@ -80,19 +71,17 @@ export function formatBinanceNetworkError(message, baseUrl) {
   const remote = vps && !isObsoleteBridgeUrl(vps);
   const hint = remote
     ? `Server bridge:\n  ${vps}\n\n` +
-      `1) Settings → Advanced → set Bridge URL to that address\n` +
-      `2) Switch to MAINNET (not Testnet)\n` +
-      `3) Paste live Futures API key + secret → Connect\n` +
-      `Or install the latest APK from the desk /download link.`
+      `1) Sign in with your own account\n` +
+      `2) Profile → paste YOUR Binance Futures API key + secret → Connect\n` +
+      `3) Your book is not shared with other traders\n` +
+      `Install the latest APK from the desk download page if this build is old.`
     : (() => {
         const lan = getMetroLanHost();
-        const suggest = lan ? `http://${lan}:8766` : 'http://YOUR_PC_IP:8766';
+        const suggest = lan ? `http://${lan}:8791/v1/binance` : 'http://YOUR_PC_IP:8791/v1/binance';
         return (
-          `On your PC run:\n` +
-          `  cd binance_trading_system\\python\n` +
-          `  $env:BINANCE_PAPER="0"\n` +
-          `  .\\start-api.ps1\n\n` +
+          `On your PC run desk-api (npm run desk-api) and the Binance bridge.\n\n` +
           `Phone URL (same Wi‑Fi): ${suggest}\n` +
+          `Sign in, then connect your own Binance key in Profile.\n` +
           `Not 127.0.0.1 — that points to the phone itself.`
         );
       })();

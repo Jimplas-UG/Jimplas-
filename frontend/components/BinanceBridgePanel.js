@@ -543,7 +543,7 @@ export default function BinanceBridgePanel() {
         {mode !== 'paper' ? (
           <>
             <Text style={[st.hint, { color: C.dim, marginTop: 0 }]}>
-              Enable Futures + Read on your API key. Keys are not shared between Testnet and Mainnet.
+              Connect the Binance USDT-M Futures key for THIS account (Futures + Read, withdrawals off). Other traders on other phones use their own keys — they are not shared.
             </Text>
 
             {envMismatch ? (
@@ -661,7 +661,7 @@ export default function BinanceBridgePanel() {
 
         <Pressable onPress={onAutoUrl} style={[st.secondaryBtn, { borderColor: C.border }]}>
           <Text style={{ color: C.accentLight, fontWeight: '700', fontSize: 11 }}>
-            {metroLan ? `USE PC ON WI‑FI (${metroLan}:8766)` : 'USE DEFAULT BRIDGE URL'}
+            {metroLan ? `USE PC ON WI‑FI (${metroLan}:8791)` : 'USE DEFAULT BRIDGE URL'}
           </Text>
         </Pressable>
 

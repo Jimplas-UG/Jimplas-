@@ -58,7 +58,7 @@
     },
     "extra": {
       "deskApiUrl": "http://159.223.29.223:8791",
-      "binanceApiUrl": "http://159.223.29.223:8766",
+      "binanceApiUrl": "http://159.223.29.223:8791/v1/binance",
       "deskApiKey": "f44a0e6b7ea7b76418e484d6041e52da",
       "bridgeToken": "c891511f887e44b19be9d92108eb1cb0fcce82e6b1cfc858",
       "deskRemote": "1",

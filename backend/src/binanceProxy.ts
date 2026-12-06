@@ -7,13 +7,18 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 const BINANCE_BASE = (process.env.BINANCE_API_URL || 'http://127.0.0.1:8766').replace(/\/$/, '');
 const PREFIX = '/v1/binance';
 
+export function defaultBinanceBase(): string {
+  return BINANCE_BASE;
+}
+
 export function isBinanceProxyPath(pathname: string): boolean {
   return pathname === PREFIX || pathname.startsWith(`${PREFIX}/`);
 }
 
-function binanceTargetUrl(pathname: string, search: string): string {
+function binanceTargetUrl(pathname: string, search: string, baseUrl?: string): string {
   const rest = pathname.slice(PREFIX.length) || '/';
-  return `${BINANCE_BASE}${rest}${search}`;
+  const base = (baseUrl || BINANCE_BASE).replace(/\/$/, '');
+  return `${base}${rest}${search}`;
 }
 
 function copyResponseHeaders(from: Response, res: ServerResponse) {
@@ -21,14 +26,33 @@ function copyResponseHeaders(from: Response, res: ServerResponse) {
   if (ct) res.setHeader('Content-Type', ct);
 }
 
+/** Optional access gate run after the body is read (subscription enforcement on entry routes). */
+export type ProxyGate = (
+  method: string,
+  bridgePath: string,
+  body: Buffer | undefined,
+) => Promise<{ ok: boolean; http?: number; reason?: string } | null>;
+
+export type ProxyPreflight = (
+  method: string,
+  bridgePath: string,
+  body: Buffer | undefined,
+) => Promise<{
+  ok: boolean;
+  http?: number;
+  payload?: unknown;
+  baseUrl?: string;
+} | null>;
+
 export async function handleBinanceProxy(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
+  gate?: ProxyGate,
+  opts?: { baseUrl?: string; preflight?: ProxyPreflight; onAfter?: (method: string, path: string, status: number) => Promise<void> },
 ): Promise<boolean> {
   if (!isBinanceProxyPath(url.pathname)) return false;
 
-  const target = binanceTargetUrl(url.pathname, url.search);
   const method = req.method ?? 'GET';
   const headers: Record<string, string> = {};
   if (req.headers['content-type']) headers['Content-Type'] = String(req.headers['content-type']);
@@ -45,6 +69,29 @@ export async function handleBinanceProxy(
     });
   }
 
+  const bridgePath = url.pathname.slice(PREFIX.length) || '/';
+  let baseUrl = opts?.baseUrl;
+
+  if (opts?.preflight) {
+    const pre = await opts.preflight(method, bridgePath, body);
+    if (pre && !pre.ok) {
+      res.writeHead(pre.http ?? 409, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(pre.payload ?? { error: 'not_connected' }));
+      return true;
+    }
+    if (pre?.baseUrl) baseUrl = pre.baseUrl;
+  }
+
+  if (gate) {
+    const verdict = await gate(method, bridgePath, body);
+    if (verdict && !verdict.ok) {
+      res.writeHead(verdict.http ?? 402, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'trading_not_allowed', reason: verdict.reason }));
+      return true;
+    }
+  }
+
+  const target = binanceTargetUrl(url.pathname, url.search, baseUrl);
   try {
     const timeoutMs = target.includes('/health') ? 8_000 : 45_000;
     const upstream = await fetch(target, {
@@ -57,12 +104,13 @@ export async function handleBinanceProxy(
     copyResponseHeaders(upstream, res);
     res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/json' });
     res.end(text);
+    if (opts?.onAfter) await opts.onAfter(method, bridgePath, upstream.status);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     res.writeHead(502, { 'Content-Type': 'application/json' });
     res.end(
       JSON.stringify({
-        detail: `Binance bridge unreachable (${msg}). Ensure Bilshenz-Binance-API is running on ${BINANCE_BASE}.`,
+        detail: `Binance bridge unreachable (${msg}). Ensure Bilshenz-Binance-API is running on ${baseUrl || BINANCE_BASE}.`,
       }),
     );
   }

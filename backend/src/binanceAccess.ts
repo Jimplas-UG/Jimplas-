@@ -10,7 +10,8 @@
  *   BINANCE_ROUTE_AUTH      owner_jwt (default) | owner_jwt_or_desk_key
  *   BINANCE_OWNER_EMAILS    comma list, case-insensitive
  *   BINANCE_OWNER_USER_IDS  comma list of user ids
- * An empty allowlist denies every JWT caller (fail closed).
+ *   MULTIUSER_ENABLED       1 = any verified JWT is routed to that user's worker
+ * An empty allowlist denies every JWT caller when the flag is off (fail closed).
  */
 import type { IncomingMessage } from 'node:http';
 import { verifyAccessToken } from './auth/jwt';
@@ -20,9 +21,21 @@ export type BinanceAccessMode = 'owner_jwt' | 'owner_jwt_or_desk_key';
 
 export interface BinanceAccessResult {
   ok: boolean;
-  via?: 'owner_jwt' | 'desk_key' | 'local_dev';
+  via?: 'owner_jwt' | 'user_jwt' | 'desk_key' | 'local_dev';
   userId?: string;
   reason?: string;
+}
+
+export function multiuserEnabled(): boolean {
+  // Product default: each signed-in APK user may connect their own Binance key.
+  // Set MULTIUSER_ENABLED=0 to restore the single-owner desk.
+  const raw = (process.env.MULTIUSER_ENABLED ?? '1').trim().toLowerCase();
+  return raw !== '0' && raw !== 'false' && raw !== 'off' && raw !== 'no';
+}
+
+/** Non-owner app users get an isolated worker. The owner keep the singleton :8766 desk. */
+export function usesPersonalWorker(access: Pick<BinanceAccessResult, 'ok' | 'via' | 'userId'>): boolean {
+  return !!access.ok && multiuserEnabled() && access.via === 'user_jwt' && !!access.userId;
 }
 
 function list(name: string): string[] {
@@ -85,13 +98,17 @@ export async function checkBinanceAccess(req: IncomingMessage, url?: URL): Promi
     const user = claims ? findUserById(claims.sub) : null;
     if (!claims) denied = 'invalid_or_expired_user_token';
     else if (!user) denied = 'unknown_user';
-    else if (!isOwner(user.id, user.email)) denied = 'not_account_owner';
-    else return { ok: true, via: 'owner_jwt', userId: user.id };
+    else if (isOwner(user.id, user.email)) return { ok: true, via: 'owner_jwt', userId: user.id };
+    else if (multiuserEnabled()) {
+      // Register issues a JWT immediately (email may still be unverified). Identity is the login.
+      return { ok: true, via: 'user_jwt', userId: user.id };
+    } else denied = 'not_account_owner';
   }
 
-  // Rollout window only: old APKs send the shared key (new ones send both while it lasts).
+  // Rollout window only: old APKs send the shared key. Disabled in multi-user mode
+  // because a shared key cannot be routed to a specific trader's worker.
   const deskKey = (process.env.DESK_API_KEY ?? '').trim();
-  if (binanceAccessMode() === 'owner_jwt_or_desk_key' && deskKey) {
+  if (!multiuserEnabled() && binanceAccessMode() === 'owner_jwt_or_desk_key' && deskKey) {
     const sent = deskKeyFrom(req, url);
     if (sent && sent.length === deskKey.length && timingSafeEqualStr(sent, deskKey)) {
       return { ok: true, via: 'desk_key' };

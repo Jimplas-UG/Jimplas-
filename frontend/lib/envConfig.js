@@ -36,23 +36,18 @@ export function getDeskApiUrl() {
 }
 
 /**
- * Binance Futures bridge URL — production uses desk-api proxy on :8791/v1/binance
+ * Binance Futures URL for the phone. Always desk-api /v1/binance so each
+ * signed-in trader gets their own keys — never the raw :8766 singleton.
  */
 export function getBinanceApiUrl() {
-  const fromEnv = process.env.EXPO_PUBLIC_BINANCE_API_URL?.trim();
-  if (fromEnv) return stripTrailingSlash(fromEnv);
-
-  const fromExtra = extra('binanceApiUrl');
-  if (fromExtra) return stripTrailingSlash(fromExtra);
-
+  // eslint-disable-next-line global-require
+  const { phoneBinanceUrl } = require('./deskBinanceUrl');
   const desk = getDeskApiUrl();
-  if (desk && !isLocalhostUrl(desk)) {
-    return `${stripTrailingSlash(desk)}/v1/binance`;
-  }
-
-  if (typeof __DEV__ === 'undefined' || __DEV__ === false) {
-    return desk ? `${stripTrailingSlash(desk)}/v1/binance` : '';
-  }
+  const fromEnv = process.env.EXPO_PUBLIC_BINANCE_API_URL?.trim();
+  const fromExtra = extra('binanceApiUrl');
+  const preferred = phoneBinanceUrl(desk, fromEnv || fromExtra || '');
+  if (preferred) return preferred;
+  if (typeof __DEV__ === 'undefined' || __DEV__ === false) return '';
   return 'http://127.0.0.1:8766';
 }
 

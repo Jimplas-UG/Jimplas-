@@ -14,6 +14,8 @@ import {
   probeBridgeHealth,
 } from '../broker/binanceFuturesApi';
 import { getBrokerMode } from './brokerMode';
+import { getDeskApiUrl } from './envConfig';
+import { phoneBinanceUrl } from './deskBinanceUrl';
 
 export const STORAGE_BINANCE_KEY = '@bilshenz_v1/binanceApiKey';
 export const STORAGE_BINANCE_SECRET = '@bilshenz_v1/binanceApiSecret';
@@ -129,7 +131,8 @@ export function isHardBinanceAuthFailure(error) {
 
 /** Resolve bridge URL — on fast connect, use configured URL immediately (login proves reachability). */
 async function resolveBridgeUrl(baseUrl, { fast = true } = {}) {
-  const pref = String(baseUrl || '').trim().replace(/\/$/, '');
+  let pref = String(baseUrl || '').trim().replace(/\/$/, '');
+  pref = phoneBinanceUrl(getDeskApiUrl(), pref);
   if (fast && pref) {
     rememberBridgeUrl(pref);
     return pref;

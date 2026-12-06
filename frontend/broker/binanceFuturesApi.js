@@ -14,7 +14,7 @@ function base(baseUrl) {
 export function binanceHeaders(baseUrl, extraHeaders = {}) {
   const headers = { ...extraHeaders };
   if (baseUrl.includes('/v1/binance')) {
-    // Owner JWT is what desk-api checks; the shared key only works during the rollout window.
+    // Signed-in user JWT selects that trader's Binance slot. Shared desk key is rollout-only.
     const { getUserAccessToken } = require('../lib/userAccessToken');
     const userToken = getUserAccessToken();
     if (userToken) headers['X-User-Token'] = userToken;
@@ -178,8 +178,18 @@ export async function postBinanceLogin(apiBaseUrl, body, timeoutMs = 45000) {
     const j = await res.json().catch(() => ({}));
     if (!res.ok) {
       let detail = parseApiDetail(j, `HTTP ${res.status}`);
-      if (res.status === 401 && /unauthorized/i.test(detail) && !/invalid|api-key|signature|permission/i.test(detail)) {
-        detail = 'Bridge auth failed — APK must include DESK_API_KEY matching the VPS.';
+      if (j.reason === 'api_key_in_use' || j.error === 'api_key_in_use') {
+        detail = 'This Binance API key is already connected on another account.';
+      } else if (j.error === 'supervisor_unreachable' || j.reason === 'supervisor_unreachable') {
+        detail = 'Personal trading slot is not running on the server. The operator must start the multi-trader supervisor.';
+      } else if (j.error === 'not_connected') {
+        detail = 'Sign in, then connect your Binance API in Profile.';
+      } else if (
+        res.status === 401 &&
+        /not_account_owner|owner_login_required|unauthorized/i.test(detail) &&
+        !/invalid|api-key|signature|permission/i.test(detail)
+      ) {
+        detail = 'Sign in with your account, then connect your own Binance API in Profile.';
       } else if (res.status === 401 && /invalid|api-key|permission|ip/i.test(detail)) {
         detail = `${detail} — check Testnet vs Mainnet toggle matches where you created the key, and enable Futures + Read permissions.`;
       }
