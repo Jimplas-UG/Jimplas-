@@ -74,17 +74,47 @@ def _covers(path):
         return False
 
 
+def _tag_end_ms(kind, tag):
+    if kind == "monthly":
+        y, m = map(int, tag.split("-"))
+        nxt = (D.date(y, m, 1) + D.timedelta(days=32)).replace(day=1)
+        return int(D.datetime(nxt.year, nxt.month, nxt.day, tzinfo=D.timezone.utc).timestamp() * 1000)
+    d = D.datetime.strptime(tag, "%Y-%m-%d").replace(tzinfo=D.timezone.utc)
+    return int(d.timestamp() * 1000) + 86_400_000
+
+
 def one(sym):
     path = os.path.join(KL, sym + ".npz")
-    if os.path.exists(path) and _covers(path):
-        return 1
     rows = []
+    have_max = None
+    if os.path.exists(path):
+        z = np.load(path)
+        t = z["t"].astype(np.int64)
+        if int(t.max()) > 10**14:
+            t = t // 1000
+        if _covers(path):
+            return 1
+        rows = list(
+            zip(
+                t.tolist(),
+                z["o"].astype(float).tolist(),
+                z["h"].astype(float).tolist(),
+                z["l"].astype(float).tolist(),
+                z["c"].astype(float).tolist(),
+                z["qv"].astype(float).tolist(),
+            )
+        )
+        have_max = int(t.max()) if len(t) else None
     for kind, tag in _tags():
+        if have_max is not None and _tag_end_ms(kind, tag) <= have_max + 60_000:
+            continue
         got = _archive(sym, kind, tag)
         if got is None:
             return 0
         rows += got
     rows = [r for r in rows if T0 <= r[0] < T1]
+    by_t = {int(r[0]): r for r in rows}
+    rows = [by_t[k] for k in sorted(by_t)]
     if len(rows) < 2000:
         return 0
     have = {r[0] // 86_400_000 for r in rows}

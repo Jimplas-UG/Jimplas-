@@ -7,7 +7,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = os.environ.get("VPS_HOST", "159.223.29.223")
+HOST = os.environ.get("VPS_HOST", "169.58.207.186")
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE_TOKEN = "c891511f887e44b19be9d92108eb1cb0fcce82e6b1cfc858"

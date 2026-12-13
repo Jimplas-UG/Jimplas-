@@ -19,6 +19,7 @@ import { BinanceBridgeProvider, useBinanceBridge } from './contexts/BinanceBridg
 import { DevPreviewProvider } from './contexts/DevPreviewContext';
 import { useTickScanner } from './hooks/useTickScanner';
 import { useDeskSession } from './hooks/useDeskSession';
+import { useOtaUpdates } from './lib/otaUpdates';
 
 // Opening splash stays lazy — not on the tab path.
 const AppOpeningSplash = React.lazy(() => import('./components/AppOpeningSplash'));
@@ -193,6 +194,7 @@ function AppRoot() {
 
 export default function App() {
   const [showOpening, setShowOpening] = useState(() => shouldPlayOpening());
+  useOtaUpdates();
 
   return (
     <SafeAreaProvider>

@@ -3,7 +3,7 @@
 from pathlib import Path
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 CMD = r"""
 TOKEN=$(grep '^BRIDGE_TOKEN=' /etc/bilshenz.env | cut -d= -f2-)

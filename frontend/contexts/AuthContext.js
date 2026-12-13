@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, Platform } from 'react-native';
-import { setUserAccessToken } from '../lib/userAccessToken';
+import { onUserTokenRejected, setUserAccessToken } from '../lib/userAccessToken';
 import {
   apiLoginEmail,
   apiLogout,
@@ -57,9 +57,9 @@ export function AuthProvider({ children }) {
   const refreshTimer = useRef(null);
 
   // Binance calls through desk-api use this user's JWT so each APK login maps to their own keys.
-  useEffect(() => {
-    setUserAccessToken(accessToken);
-  }, [accessToken]);
+  // Set during render, not in an effect: child screens' effects run before this provider's effects,
+  // so an effect here let the first feed requests and WebSockets go out with no token (401).
+  setUserAccessToken(accessToken);
 
   const applySession = useCallback(async (payload) => {
     if (!payload) return false;
@@ -313,6 +313,20 @@ export function AuthProvider({ children }) {
     }
   }, [signInWithPayload]);
 
+  // A Binance call was refused because of the app login: refresh it, or sign out if the server rejects it.
+  useEffect(
+    () =>
+      onUserTokenRejected(async () => {
+        if (!refreshToken) {
+          if (accessToken) await clearSession(false);
+          return;
+        }
+        const r = await tryRefreshToken(refreshToken, 8000);
+        if (!r.ok && !r.network && (r.status === 401 || r.status === 403)) await clearSession(false);
+      }),
+    [accessToken, refreshToken, tryRefreshToken, clearSession],
+  );
+
   const refreshProfile = useCallback(async () => {
     if (!accessToken) return;
     const res = await apiMe(accessToken, 5000);
@@ -322,9 +336,11 @@ export function AuthProvider({ children }) {
       return;
     }
     if (res.status === 401 && refreshToken) {
-      await tryRefreshToken(refreshToken, 5000);
+      const r = await tryRefreshToken(refreshToken, 5000);
+      // Server rejected the saved login (e.g. new server, revoked): sign out so the user can log in again.
+      if (!r.ok && !r.network && (r.status === 401 || r.status === 403)) await clearSession(false);
     }
-  }, [accessToken, refreshToken, tryRefreshToken]);
+  }, [accessToken, refreshToken, tryRefreshToken, clearSession]);
 
   useEffect(() => {
     let cancelled = false;
@@ -358,6 +374,13 @@ export function AuthProvider({ children }) {
             if (!cancelled && refreshed.ok) {
               const again = await loadAuthSession();
               scheduleRefresh(again.expiresInSec || 14 * 60);
+            } else if (
+              !cancelled &&
+              !refreshed.network &&
+              (refreshed.status === 401 || refreshed.status === 403)
+            ) {
+              // Definitive rejection (not offline): drop the dead session and show the login screen.
+              await clearSession(false);
             }
           } else {
             scheduleRefresh(stored.expiresInSec);

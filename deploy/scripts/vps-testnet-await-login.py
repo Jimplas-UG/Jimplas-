@@ -6,7 +6,7 @@ import paramiko
 key = paramiko.Ed25519Key.from_private_key_file(str(Path.home() / ".ssh" / "id_ed25519"))
 c = paramiko.SSHClient()
 c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-c.connect("159.223.29.223", username="root", pkey=key, timeout=40, look_for_keys=False, allow_agent=False)
+c.connect("169.58.207.186", username="root", pkey=key, timeout=40, look_for_keys=False, allow_agent=False)
 CMD = r'''
 set -euo pipefail
 python3 <<'PY'

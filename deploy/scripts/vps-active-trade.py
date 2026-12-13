@@ -5,7 +5,7 @@ import paramiko
 key = paramiko.Ed25519Key.from_private_key_file(str(Path.home() / ".ssh" / "id_ed25519"))
 c = paramiko.SSHClient()
 c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-c.connect("159.223.29.223", username="root", pkey=key, timeout=30, look_for_keys=False, allow_agent=False)
+c.connect("169.58.207.186", username="root", pkey=key, timeout=30, look_for_keys=False, allow_agent=False)
 CMD = r"""
 curl -sS --max-time 12 http://127.0.0.1:8766/health > /tmp/h.json
 curl -sS --max-time 12 http://127.0.0.1:8766/api/positions > /tmp/p.json || echo '{"positions":[]}' > /tmp/p.json

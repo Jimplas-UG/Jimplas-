@@ -34,10 +34,11 @@ pin BINANCE_SESSION_FILE $STATE_DIR/binance-session.json
 pin SCANNER_RISK_CONFIG_PATH $STATE_DIR/scanner-risk.json
 pin BRIDGE_LOCK_FILE $STATE_DIR/bilshenz-bridge.lock
 pin AUTH_DATA_DIR $STATE_DIR/auth
+pin MULTIUSER_DATA_DIR $STATE_DIR/multiuser
 
 # User accounts (users.json, refresh tokens) used to default to /opt/bilshenz/backend/auth/data.
 # Move them into the state dir once; the old copy is left in place as a backup.
-install -d -m 700 "$STATE_DIR" "$STATE_DIR/auth"
+install -d -m 700 "$STATE_DIR" "$STATE_DIR/auth" "$STATE_DIR/multiuser"
 OLD_AUTH=/opt/bilshenz/backend/auth/data
 if [[ ! -s "$STATE_DIR/auth/users.json" && -s "$OLD_AUTH/users.json" ]]; then
   cp -a "$OLD_AUTH"/*.json "$STATE_DIR/auth/"
@@ -46,7 +47,8 @@ if [[ ! -s "$STATE_DIR/auth/users.json" && -s "$OLD_AUTH/users.json" ]]; then
 fi
 
 # Phase 0 security (docs/multi-user/02-PHASE0-ROLLOUT.md). Defaults only; owner email is yours to set.
-pin_default BINANCE_ROUTE_AUTH owner_jwt_or_desk_key
+# Strict: the desk key is built into the APK, so it must never open Binance routes.
+pin BINANCE_ROUTE_AUTH owner_jwt
 pin_default BINANCE_REQUIRE_IP_RESTRICT 0
 pin_default BINANCE_OWNER_EMAILS ""
 pin_default SUBSCRIPTIONS_ENFORCED 0
@@ -54,9 +56,15 @@ pin_default PAYMENTS_LIVE_ENABLED 0
 pin_default PAYMENTS_PROVIDER sandbox
 pin_default USDT_PAYMENTS_PROVIDER sandbox
 pin LOG_DIR /var/log/bilshenz
-pin HOST 0.0.0.0
+pin HOST 127.0.0.1   # bridge is reached only through desk-api / Caddy
 pin PORT 8766
 pin DESK_API_PORT 8791
+pin SUPERVISOR_HOST 127.0.0.1
+pin SUPERVISOR_PORT 8770
+pin SUPERVISOR_URL http://127.0.0.1:8770
+pin MULTIUSER_PORT_BASE 18701
+pin_default MULTIUSER_ENABLED 1
+pin_default MULTIUSER_MAX_WORKERS 8
 
 # Trading stays off until arm-trading.sh on
 pin SCANNER_EXEC 0

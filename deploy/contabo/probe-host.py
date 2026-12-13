@@ -15,7 +15,8 @@ import sys
 import urllib.error
 import urllib.request
 
-PORTS = (22, 80, 443, 8766, 8791)
+PUBLIC_PORTS = (22, 80, 443)
+MUST_BE_CLOSED = (8766, 8791, 8770)  # bridge, desk-api, supervisor: reached only through Caddy / loopback
 
 
 def host_arg() -> str:
@@ -62,12 +63,21 @@ def main() -> int:
         print("Usage: python deploy/contabo/probe-host.py CONTABO_IP")
         return 1
     print(f"=== TCP {host} ===")
-    for p in PORTS:
-        print(f"TCP {p}: {tcp(host, p)}")
+    fail = 0
+    for p in PUBLIC_PORTS:
+        state = tcp(host, p)
+        print(f"TCP {p}: {state}")
+    for p in MUST_BE_CLOSED:
+        state = tcp(host, p)
+        flag = "OK closed" if state.startswith("closed") else f"FAIL must stay loopback ({state})"
+        print(f"TCP {p}: {flag}")
+        if not state.startswith("closed"):
+            fail = 1
     print("=== HTTP ===")
-    print("bridge", http(f"http://{host}:8766/health"))
-    print("desk  ", http(f"http://{host}:8791/health"))
-    return 0
+    https_host = host if not host.replace(".", "").isdigit() else host.replace(".", "-") + ".sslip.io"
+    print("desk via HTTPS", http(f"https://{https_host}/download"))
+    print("bridge health through desk proxy (401 = login required, good)", http(f"https://{https_host}/v1/binance/health"))
+    return fail
 
 
 if __name__ == "__main__":

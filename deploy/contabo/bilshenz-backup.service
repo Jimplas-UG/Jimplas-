@@ -1,0 +1,6 @@
+[Unit]
+Description=Bilshenz daily state backup
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/bilshenz/deploy/contabo/backup.sh

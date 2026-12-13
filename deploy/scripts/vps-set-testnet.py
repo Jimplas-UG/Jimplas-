@@ -9,7 +9,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = os.environ.get("VPS_HOST", "159.223.29.223")
+HOST = os.environ.get("VPS_HOST", "169.58.207.186")
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ENABLE = os.environ.get("TESTNET", "1").strip() in ("1", "true", "yes")
 

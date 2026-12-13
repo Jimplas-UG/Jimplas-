@@ -13,10 +13,13 @@ LOG_DIR="/var/log/bilshenz"
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo."; exit 1; }
 [[ -f "$BUNDLE" ]] || { echo "Usage: sudo bash install-contabo.sh <bundle.tar.gz>"; exit 1; }
-if systemctl is-active --quiet bilshenz-binance-api 2>/dev/null; then
-  echo "bilshenz-binance-api is running. Stop it first: sudo systemctl stop bilshenz-binance-api bilshenz-desk-api"
-  exit 1
-fi
+for svc in bilshenz-binance-api bilshenz-desk-api bilshenz-multiuser-supervisor; do
+  if systemctl is-active --quiet "$svc" 2>/dev/null; then
+    echo "$svc is running. Stop it first:"
+    echo "  sudo systemctl stop bilshenz-binance-api bilshenz-desk-api bilshenz-multiuser-supervisor"
+    exit 1
+  fi
+done
 
 echo "==> Packages"
 export DEBIAN_FRONTEND=noninteractive
@@ -29,8 +32,8 @@ if ! command -v node >/dev/null || [[ "$(node -v)" != v20* ]]; then
 fi
 
 echo "==> Code"
-mkdir -p "$APP_DIR" "$STATE_DIR" "$STATE_DIR/auth" "$LOG_DIR"
-chmod 700 "$STATE_DIR" "$STATE_DIR/auth"
+mkdir -p "$APP_DIR" "$STATE_DIR" "$STATE_DIR/auth" "$STATE_DIR/multiuser" "$LOG_DIR"
+chmod 700 "$STATE_DIR" "$STATE_DIR/auth" "$STATE_DIR/multiuser"
 tar -xzf "$BUNDLE" -C "$APP_DIR"
 find "$APP_DIR/deploy" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.timer' -o -name '*.template' \) \
   -exec sed -i 's/\r$//' {} +
@@ -53,12 +56,13 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 bash "$APP_DIR/deploy/contabo/pin-live-env.sh"
 
-echo "==> Firewall"
+echo "==> Firewall + HTTPS"
+# Only 22, 80, 443 are public. Phones reach desk-api through Caddy (HTTPS). Raw 8766 / 8791 / 8770 /
+# 18701+ stay closed: the bridge token and desk key must never be the only thing guarding the account.
 ufw allow 22/tcp
-ufw allow 8766/tcp
-ufw allow 8791/tcp
 ufw --force enable
-ufw status | head -20
+bash "$APP_DIR/deploy/contabo/https-caddy.sh" "${PUBLIC_HOST:-}"
+
 
 echo "==> Log retention"
 cat > /etc/logrotate.d/bilshenz <<'ROTATE'
@@ -76,9 +80,11 @@ ROTATE
 echo "==> systemd"
 cp -f "$APP_DIR/deploy/systemd/bilshenz-binance-api.service" /etc/systemd/system/
 cp -f "$APP_DIR/deploy/systemd/bilshenz-desk-api.service" /etc/systemd/system/
+cp -f "$APP_DIR/deploy/systemd/bilshenz-multiuser-supervisor.service" /etc/systemd/system/
 cp -f "$APP_DIR/deploy/contabo/bilshenz-watchdog.service" "$APP_DIR/deploy/contabo/bilshenz-watchdog.timer" /etc/systemd/system/
+cp -f "$APP_DIR/deploy/contabo/bilshenz-backup.service" "$APP_DIR/deploy/contabo/bilshenz-backup.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable bilshenz-binance-api bilshenz-desk-api >/dev/null
+systemctl enable bilshenz-binance-api bilshenz-desk-api bilshenz-multiuser-supervisor >/dev/null
 
 echo "==> Release gate"
 cd "$APP_DIR/binance_trading_system/python"
@@ -89,9 +95,14 @@ cd "$APP_DIR/binance_trading_system/python"
 tail -1 "$LOG_DIR/install-tests.log"
 
 systemctl enable --now bilshenz-watchdog.timer >/dev/null
+systemctl enable --now bilshenz-backup.timer >/dev/null
 
 cat <<'NEXT'
 
 INSTALL OK. The bot is not running and trading is off.
-Next: sudo bash /opt/bilshenz/deploy/contabo/preflight.sh
+Next (see deploy/contabo/README.md):
+  1. sudo bash /opt/bilshenz/deploy/contabo/setup-secrets.sh YOUR_APP_EMAIL
+  2. sudo bash /opt/bilshenz/deploy/contabo/start-services.sh
+  3. sudo bash /opt/bilshenz/deploy/contabo/preflight.sh
+  4. sudo bash /opt/bilshenz/deploy/contabo/build-apk.sh
 NEXT

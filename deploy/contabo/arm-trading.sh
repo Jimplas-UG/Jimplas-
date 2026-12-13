@@ -37,7 +37,8 @@ case "$MODE" in
     ;;
 esac
 
-systemctl restart bilshenz-binance-api bilshenz-desk-api
+# Owner singleton only. Personal workers stay SCANNER_EXEC=0 in worker_env.
+systemctl restart bilshenz-binance-api bilshenz-multiuser-supervisor bilshenz-desk-api
 sleep 5
 bash /opt/bilshenz/deploy/ubuntu/healthcheck.sh || true
 echo "SCANNER_EXEC=$(grep '^SCANNER_EXEC=' "$ENV_FILE" | cut -d= -f2)"

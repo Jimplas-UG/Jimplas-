@@ -27,18 +27,28 @@ if [[ -f "$ENV_FILE" ]]; then
   [[ "$(env_val BINANCE_TESTNET)" == "1" ]] && warn "BINANCE_TESTNET=1 (testnet)" || warn "BINANCE_TESTNET=$(env_val BINANCE_TESTNET) (mainnet if 0)"
   sek="$(env_val SESSION_ENC_KEY)"
   [[ ${#sek} -ge 32 ]] && ok "SESSION_ENC_KEY is at least 32 chars" || bad "SESSION_ENC_KEY must be at least 32 chars (saved login is not stored otherwise)"
-  [[ -n "$(env_val BINANCE_OWNER_EMAILS)$(env_val BINANCE_OWNER_USER_IDS)" ]] && ok "owner allowlist set" || bad "BINANCE_OWNER_EMAILS empty: nobody can reach /v1/binance"
+  [[ -n "$(env_val BINANCE_OWNER_EMAILS)$(env_val BINANCE_OWNER_USER_IDS)" ]] && ok "owner allowlist set" || bad "BINANCE_OWNER_EMAILS empty: owner singleton :8766 has no login"
+  mu="$(env_val MULTIUSER_ENABLED)"
+  [[ -z "$mu" || "$mu" == "1" ]] && ok "MULTIUSER_ENABLED=${mu:-1} (APK traders get workers)" || warn "MULTIUSER_ENABLED=$mu (owner-only desk)"
+  shost="$(env_val SUPERVISOR_HOST)"
+  [[ "$shost" == "127.0.0.1" || "$shost" == "::1" || -z "$shost" ]] && ok "SUPERVISOR_HOST=${shost:-127.0.0.1} (loopback)" || bad "SUPERVISOR_HOST=$shost must be 127.0.0.1"
   ok "BINANCE_ROUTE_AUTH=$(env_val BINANCE_ROUTE_AUTH)"
 else
   bad "$ENV_FILE missing"
 fi
 
 echo "== Data stores (must live in /var/lib/bilshenz, not the code tree)"
-for k in AUTH_DATA_DIR BINANCE_SESSION_FILE SCANNER_RISK_CONFIG_PATH TRADE_HISTORY_CACHE_FILE REST_BAN_FILE BRIDGE_LOCK_FILE; do
+for k in AUTH_DATA_DIR BINANCE_SESSION_FILE SCANNER_RISK_CONFIG_PATH TRADE_HISTORY_CACHE_FILE REST_BAN_FILE BRIDGE_LOCK_FILE MULTIUSER_DATA_DIR; do
   v="$(env_val "$k")"
   if [[ "$v" == /var/lib/bilshenz/* ]]; then ok "$k=$v"; else bad "$k=${v:-unset} (run pin-live-env.sh)"; fi
 done
 [[ "$(stat -c %a /var/lib/bilshenz 2>/dev/null)" == "700" ]] && ok "/var/lib/bilshenz is mode 700" || bad "/var/lib/bilshenz must be mode 700"
+MU_DIR="$(env_val MULTIUSER_DATA_DIR)"
+if [[ -d "${MU_DIR:-/var/lib/bilshenz/multiuser}" ]]; then
+  ok "multiuser dir ${MU_DIR:-/var/lib/bilshenz/multiuser}"
+else
+  warn "multiuser dir missing (pin-live-env.sh creates it)"
+fi
 AUTH_DIR="$(env_val AUTH_DATA_DIR)"
 if [[ -s "$AUTH_DIR/users.json" ]]; then
   n="$("$PY" -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('items', [])))" "$AUTH_DIR/users.json" 2>/dev/null)"
@@ -103,12 +113,34 @@ else
   bad "frozen contract"
 fi
 
+echo "== Supervisor (loopback only; optional until start-services.sh)"
+if curl -fsS --max-time 4 http://127.0.0.1:8770/health >/dev/null 2>&1; then
+  ok "supervisor http://127.0.0.1:8770/health"
+else
+  warn "supervisor not answering yet (start-services.sh starts it)"
+fi
+
 echo "== Firewall"
 if command -v ufw >/dev/null; then
-  ufw status | grep -E '8766|8791|22' || warn "ufw did not list 22/8766/8791"
+  for p in 22 443; do
+    ufw status | grep -qE "^$p/tcp +ALLOW" && ok "ufw allows $p" || bad "ufw does not allow $p"
+  done
+  for p in 8766 8791 8770; do
+    if ufw status | grep -qE "^$p(/tcp)? +ALLOW"; then bad "ufw publishes $p (must stay private)"; else ok "ufw keeps $p private"; fi
+  done
 else
   warn "ufw not installed"
 fi
+
+echo "== HTTPS"
+pub="$(env_val PUBLIC_URL)"
+if [[ "$pub" == https://* ]]; then
+  code="$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$pub/download")"
+  [[ "$code" == "200" ]] && ok "$pub answers with a valid certificate" || warn "$pub returned ${code:-nothing} (desk-api down or certificate pending)"
+else
+  bad "PUBLIC_URL not set: run https-caddy.sh"
+fi
+[[ "$(env_val BINANCE_ROUTE_AUTH)" == "owner_jwt" ]] && ok "BINANCE_ROUTE_AUTH=owner_jwt" || bad "BINANCE_ROUTE_AUTH must be owner_jwt (desk key is inside the APK)"
 
 echo
 if [[ $fail -eq 0 ]]; then echo "PREFLIGHT PASSED"; else echo "PREFLIGHT FAILED"; fi

@@ -20,7 +20,11 @@ ROOT = HERE.parents[1]
 
 
 def _watchdog():
-    spec = importlib.util.spec_from_file_location("bilshenz_watchdog", ROOT / "deploy" / "oracle" / "watchdog.py")
+    # The deployed watchdog (Contabo); the Oracle copy shares decide() and is only shipped in the repo.
+    path = ROOT / "deploy" / "contabo" / "watchdog.py"
+    if not path.is_file():
+        path = ROOT / "deploy" / "oracle" / "watchdog.py"
+    spec = importlib.util.spec_from_file_location("bilshenz_watchdog", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)  # type: ignore[union-attr]
     return mod

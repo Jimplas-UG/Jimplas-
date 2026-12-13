@@ -6,7 +6,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 OUT = Path(__file__).resolve().parents[2] / "deploy" / "scripts" / "_diag_reconnect_out.txt"
 PY = "/opt/bilshenz/binance_trading_system/python/.venv/bin/python"

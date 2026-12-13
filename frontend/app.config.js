@@ -1,4 +1,10 @@
 /** Expo config — production forces remote desk-api (strategy protection). */
+// Bump both on every APK you hand out: the phone shows the version, and the download file is named after it.
+const APP_VERSION = '1.6.0';
+const VERSION_CODE = 143;
+// Over-the-air updates (served by desk-api /v1/updates). Bump RUNTIME_VERSION only when native code or
+// native packages change — then a new APK is needed. JS/UI changes ship with deploy/contabo/publish-update.sh.
+const RUNTIME_VERSION = '1.6-native-1';
 const isProd = process.env.NODE_ENV === 'production' || process.env.EAS_BUILD === 'true';
 const lanIp =
   process.env.REACT_NATIVE_PACKAGER_HOSTNAME ||
@@ -57,12 +63,23 @@ module.exports = ({ config }) => {
 
   return {
     ...config,
+    version: APP_VERSION,
+    runtimeVersion: RUNTIME_VERSION,
+    updates: {
+      enabled: true,
+      url: `${deskApiUrl}/v1/updates/manifest`,
+      // Load straight away; the app checks for an update itself and restarts into it (App.js).
+      checkAutomatically: 'ON_LOAD',
+      fallbackToCacheTimeout: 0,
+    },
     scheme: 'bilshenz',
     plugins,
     android: {
       ...config.android,
       package: 'com.jimplas.bilshenz',
-      versionCode: 141,
+      versionCode: VERSION_CODE,
+      // Reinstalling must start clean: a restored backup brought back a dead login from the old server.
+      allowBackup: false,
       permissions: ['INTERNET', 'ACCESS_NETWORK_STATE'],
       adaptiveIcon: config.android?.adaptiveIcon ?? {
         foregroundImage: './assets/adaptive-icon.png',

@@ -19,13 +19,14 @@ import subprocess
 import sys
 import time
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 SERVICE = "bilshenz-binance-api"
 HEALTH_URL = os.environ.get("WATCHDOG_HEALTH_URL", "http://127.0.0.1:8766/health")
 STATE_FILE = os.environ.get("WATCHDOG_STATE_FILE", "/var/lib/bilshenz/watchdog-state.json")
 LOG_FILE = os.environ.get("WATCHDOG_LOG_FILE", "/var/log/bilshenz/watchdog.log")
-PROC_PATTERN = "binance_trading_system/python/.venv/bin/python main.py"
+PROC_PATTERN = "binance_trading_system/python/.venv/bin/python"
 STALL_S = 180.0
 FAILS_TO_RESTART = 3
 GRACE_S = 300.0
@@ -76,6 +77,33 @@ def decide(
     return "restart", problem
 
 
+def is_owner_bridge_process(cmdline: bytes, environ: bytes) -> bool:
+    """Singleton :8766 only. Personal workers set WORKER_ACCOUNT_ID and must not count as duplicates."""
+    if b"main.py" not in cmdline:
+        return False
+    if b"multiuser_api.py" in cmdline:
+        return False
+    if b"WORKER_ACCOUNT_ID=" in environ:
+        return False
+    return True
+
+
+def count_owner_bridge_workers() -> int:
+    pg = subprocess.run(["pgrep", "-d", " ", "-f", PROC_PATTERN], capture_output=True, text=True, check=False)
+    n = 0
+    for pid in (pg.stdout or "").split():
+        if not pid.isdigit():
+            continue
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+            environ = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            continue
+        if is_owner_bridge_process(cmdline, environ):
+            n += 1
+    return n
+
+
 def probe() -> dict[str, Any] | None:
     try:
         with urllib.request.urlopen(HEALTH_URL, timeout=8) as resp:
@@ -91,8 +119,7 @@ def main() -> int:
     except (OSError, ValueError):
         state = {}
     active = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE], check=False).returncode == 0
-    pg = subprocess.run(["pgrep", "-fc", PROC_PATTERN], capture_output=True, text=True, check=False)
-    workers = int(pg.stdout.strip() or 0)
+    workers = count_owner_bridge_workers()
     action, reason = decide(state, probe() if active else None, now=time.time(), service_active=active, workers=workers)
     if action == "restart":
         subprocess.run(["systemctl", "restart", SERVICE], check=False)

@@ -1,6 +1,6 @@
 [Unit]
 Description=Bilshenz Desk API (frozen strategy)
-After=network-online.target
+After=network-online.target bilshenz-binance-api.service bilshenz-multiuser-supervisor.service
 Wants=network-online.target
 
 [Service]

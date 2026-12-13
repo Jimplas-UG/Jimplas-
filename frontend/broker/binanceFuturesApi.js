@@ -32,14 +32,33 @@ export function binanceHeaders(baseUrl, extraHeaders = {}) {
 export async function binanceFetch(baseUrl, path, options = {}, timeoutMs = 15000) {
   const b = base(baseUrl);
   const url = path.startsWith('http') ? path : `${b}${path.startsWith('/') ? path : `/${path}`}`;
+  if (b.includes('/v1/binance')) {
+    // At app start the bridge probe can run before sign-in has loaded: wait for the login token.
+    const { getUserAccessToken, waitForUserAccessToken } = require('../lib/userAccessToken');
+    if (!getUserAccessToken()) await waitForUserAccessToken(Math.min(8000, timeoutMs));
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    const res = await fetch(url, {
       ...options,
       signal: ctrl.signal,
       headers: binanceHeaders(b, options.headers || {}),
     });
+    if (res.status === 401 && b.includes('/v1/binance')) {
+      // desk-api login rejection (not a Binance key error): let AuthContext refresh or sign out.
+      res
+        .clone()
+        .json()
+        .then((j) => {
+          if (j?.error === 'unauthorized' && /token|login/i.test(String(j?.reason || ''))) {
+            const { notifyUserTokenRejected } = require('../lib/userAccessToken');
+            notifyUserTokenRejected();
+          }
+        })
+        .catch(() => {});
+    }
+    return res;
   } finally {
     clearTimeout(timer);
   }
@@ -62,6 +81,8 @@ export async function fetchBinanceConnected(apiBaseUrl, timeoutMs = 5000) {
 
 function parseApiDetail(j, fallback = 'Request failed') {
   if (typeof j?.detail === 'string') return j.detail;
+  if (!j?.detail && typeof j?.reason === 'string') return j.reason;
+  if (!j?.detail && typeof j?.error === 'string') return j.error;
   if (Array.isArray(j?.detail)) {
     return j.detail.map((d) => d?.msg || d?.message || JSON.stringify(d)).join('; ');
   }
@@ -184,12 +205,11 @@ export async function postBinanceLogin(apiBaseUrl, body, timeoutMs = 45000) {
         detail = 'Personal trading slot is not running on the server. The operator must start the multi-trader supervisor.';
       } else if (j.error === 'not_connected') {
         detail = 'Sign in, then connect your Binance API in Profile.';
-      } else if (
-        res.status === 401 &&
-        /not_account_owner|owner_login_required|unauthorized/i.test(detail) &&
-        !/invalid|api-key|signature|permission/i.test(detail)
-      ) {
-        detail = 'Sign in with your account, then connect your own Binance API in Profile.';
+      } else if (res.status === 401 && j.error === 'unauthorized') {
+        // desk-api rejected the app login itself, before Binance was ever asked.
+        detail = /expired|invalid/i.test(String(j.reason || ''))
+          ? 'Your app login is not valid on this server. Sign out, then register or sign in again.'
+          : 'Sign in with your account first, then connect Binance.';
       } else if (res.status === 401 && /invalid|api-key|permission|ip/i.test(detail)) {
         detail = `${detail} — check Testnet vs Mainnet toggle matches where you created the key, and enable Futures + Read permissions.`;
       }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = os.environ.get("VPS_HOST", "159.223.29.223")
+HOST = os.environ.get("VPS_HOST", "169.58.207.186")
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE = "/opt/bilshenz/binance_trading_system/python"

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 APK_URL = "https://expo.dev/artifacts/eas/t80b97u0SxxtyZWIDafefFM-PuOKJciZUqY9gMTsk_g.apk"
 
@@ -30,7 +30,7 @@ manifest={{
   'size': apk.stat().st_size,
   'sha256': sha,
   'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(apk.stat().st_mtime)),
-  'url': 'http://159.223.29.223:8791/download/bilshenz.apk',
+  'url': 'https://169-58-207-186.sslip.io/download/bilshenz.apk',
   'easBuildId': '4638f5cf-26c2-42bc-bf0e-0f6ebee149d4',
 }}
 Path('/opt/bilshenz/frontend/dist/release-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
@@ -72,7 +72,7 @@ def main() -> int:
         sys.stderr.write(err[-2000:])
     code = o.channel.recv_exit_status()
     c.close()
-    print("\nInstall APK: http://159.223.29.223:8791/download/bilshenz.apk")
+    print("\nInstall APK: https://169-58-207-186.sslip.io/download/bilshenz.apk")
     print("EAS page: https://expo.dev/accounts/jimplas/projects/bilshenz-desk/builds/4638f5cf-26c2-42bc-bf0e-0f6ebee149d4")
     return code
 

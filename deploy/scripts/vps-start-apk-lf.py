@@ -7,7 +7,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -21,8 +21,8 @@ SDK="${ANDROID_HOME:-/opt/android-sdk}"
 export DEBIAN_FRONTEND=noninteractive
 export ANDROID_HOME="$SDK"
 export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
-export EXPO_PUBLIC_DESK_API_URL="http://159.223.29.223:8791"
-export EXPO_PUBLIC_BINANCE_API_URL="http://159.223.29.223:8766"
+export EXPO_PUBLIC_DESK_API_URL="https://169-58-207-186.sslip.io"
+export EXPO_PUBLIC_BINANCE_API_URL="https://169-58-207-186.sslip.io/v1/binance"
 export EXPO_PUBLIC_DESK_API_KEY="__DESK__"
 export EXPO_PUBLIC_BRIDGE_TOKEN="__BRIDGE__"
 export EXPO_PUBLIC_DESK_REMOTE="1"

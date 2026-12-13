@@ -13,6 +13,7 @@ import { handleBinanceProxy, isBinanceProxyPath } from './binanceProxy';
 import { binanceAccessMode, checkBinanceAccess, isLocalDevRequest, multiuserEnabled, usesPersonalWorker } from './binanceAccess';
 import { connectWorker, getWorker, stopWorker, workerHttpBase, workerWsBase } from './supervisorClient';
 import { handleBillingRoute, isBillingPath } from './billing/routes';
+import { handleOtaRoute, isOtaPath } from './otaUpdates';
 import { checkEntryAllowed, EntitlementWatcher, isEntryRoute, subscriptionsEnforced } from './billing/enforcement';
 import { billingConfigured, migrate } from './billing/db';
 import { initProvidersFromEnv } from './billing/providers';
@@ -134,8 +135,9 @@ function serveApkDownload(
   const stat = fs.statSync(realPath);
   const total = stat.size;
   const manifest = readReleaseManifest();
-  // Short filename — long versioned names hang some mobile download managers at 100%.
-  const fname = 'bilshenz.apk';
+  // Short filename (long names hang some download managers) but unique per build, so the phone never
+  // opens an older copy that Chrome saved as "bilshenz (1).apk".
+  const fname = manifest?.versionCode != null ? `bilshenz-${manifest.versionCode}.apk` : 'bilshenz.apk';
   const baseHeaders: Record<string, string | number> = {
     'Content-Type': 'application/vnd.android.package-archive',
     'Content-Disposition': `attachment; filename="${fname}"`,
@@ -392,6 +394,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Public APK install — uses desk-api port 8791 (already open on VPS firewall).
+  // Over-the-air app updates (public, read-only).
+  if (isOtaPath(urlEarly.pathname)) {
+    if (handleOtaRoute(req, res, urlEarly)) return;
+  }
+
   if (urlEarly.pathname === '/download/manifest.json' && req.method === 'GET') {
     const manifest = readReleaseManifest();
     const apkPath = resolveApkPath();

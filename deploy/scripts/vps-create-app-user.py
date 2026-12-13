@@ -6,7 +6,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 EMAIL = "amos@bilshenz.local"
 PASSWORD = "Bilshenz2026!"
 FULL_NAME = "Amos Kole"

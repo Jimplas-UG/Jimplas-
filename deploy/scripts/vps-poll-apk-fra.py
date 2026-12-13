@@ -8,7 +8,7 @@ from pathlib import Path
 
 import paramiko
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 
 
@@ -57,7 +57,7 @@ manifest={
   'size': apk.stat().st_size if apk.exists() else 0,
   'sha256': sha,
   'builtAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(apk.stat().st_mtime if apk.exists() else time.time())),
-  'url': 'http://159.223.29.223:8791/download/bilshenz.apk',
+  'url': 'https://169-58-207-186.sslip.io/download/bilshenz.apk',
 }
 Path('/opt/bilshenz/frontend/dist/release-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
 print(manifest)

@@ -4,7 +4,7 @@ from pathlib import Path
 import paramiko
 import hashlib
 
-HOST = "159.223.29.223"
+HOST = "169.58.207.186"
 KEY = Path.home() / ".ssh" / "id_ed25519"
 ROOT = Path(__file__).resolve().parents[2]
 

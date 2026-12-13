@@ -38,27 +38,6 @@ export function attachBinanceWebSocketProxy(
     if (!isBinanceProxyPath(url.pathname) || !url.pathname.includes('/ws/')) {
       return;
     }
-    void (async () => {
-      const access = await checkBinanceAccess(req, url);
-      if (!access.ok) {
-        onUnauthorized(socket as Socket);
-        return;
-      }
-      let wsBase = BINANCE_WS;
-      if (resolveBase) {
-        const got = await resolveBase(req, url);
-        if (!got) {
-          try {
-            socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
-          } catch { /* ignore */ }
-          socket.destroy();
-          return;
-        }
-        wsBase = got;
-      }
-      upgrade(wsBase);
-    })().catch(() => onUnauthorized(socket as Socket));
-
     const upgrade = (wsBase: string) => wss.handleUpgrade(req, socket, head, (client) => {
       const target = upstreamWsUrl(url.pathname, url.search, wsBase);
       let upstream: WebSocket | null = null;
@@ -149,5 +128,26 @@ export function attachBinanceWebSocketProxy(
 
       connectUpstream();
     });
+
+    void (async () => {
+      const access = await checkBinanceAccess(req, url);
+      if (!access.ok) {
+        onUnauthorized(socket as Socket);
+        return;
+      }
+      let wsBase = BINANCE_WS;
+      if (resolveBase) {
+        const got = await resolveBase(req, url);
+        if (!got) {
+          try {
+            socket.write('HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n');
+          } catch { /* ignore */ }
+          socket.destroy();
+          return;
+        }
+        wsBase = got;
+      }
+      upgrade(wsBase);
+    })().catch(() => onUnauthorized(socket as Socket));
   });
 }

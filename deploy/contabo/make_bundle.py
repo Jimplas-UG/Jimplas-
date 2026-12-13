@@ -22,24 +22,15 @@ ALLOWED = (
     "binance_trading_system/python/",
     "deploy/systemd/bilshenz-binance-api.service",
     "deploy/systemd/bilshenz-desk-api.service",
+    "deploy/systemd/bilshenz-multiuser-supervisor.service",
     "deploy/ubuntu/healthcheck.sh",
-    "frontend/broker/binanceFuturesApi.js",
-    "frontend/components/OpenPositionsPanel.js",
-    "frontend/lib/liveFloatingPnl.js",
-    "frontend/lib/liveFloatingPnl.test.js",
+    "deploy/contabo/",
+    "frontend/",  # the APK is built on the server (deploy/contabo/build-apk.sh)
 )
 EXTRA = (
     "binance_trading_system/python/test_audit_nov_fixes.py",
     "binance_trading_system/python/test_band_20_40.py",
     "binance_trading_system/python/test_hedges_off.py",
-    "deploy/contabo/install-contabo.sh",
-    "deploy/contabo/preflight.sh",
-    "deploy/contabo/arm-trading.sh",
-    "deploy/contabo/pin-live-env.sh",
-    "deploy/contabo/bilshenz.env.template",
-    "deploy/contabo/watchdog.py",
-    "deploy/contabo/bilshenz-watchdog.service",
-    "deploy/contabo/bilshenz-watchdog.timer",
     "binance_trading_system/python/execution_guard.py",
     "binance_trading_system/python/test_protective_layer.py",
     "binance_trading_system/python/sim/fake_exchange.py",
@@ -52,11 +43,35 @@ SECRET_VALUE = re.compile(
     rb"(?m)^\s*(BINANCE_API_KEY|BINANCE_API_SECRET|BRIDGE_TOKEN|DESK_API_KEY|AUTH_JWT_SECRET|SESSION_ENC_KEY)=\S+"
 )
 TEXT_LF = (".sh", ".service", ".timer", ".template")
+SKIP_PARTS = {".venv", "node_modules", "__pycache__", "dist", ".pytest_cache", "android", ".expo",
+              ".expo-web-test", ".expo-web-check", ".tools"}
+
+
+def _posix(rel: str) -> str:
+    return rel.replace("\\", "/")
+
+
+def _skip(rel: str) -> bool:
+    posix = _posix(rel)
+    parts = posix.split("/")
+    if any(p in SKIP_PARTS for p in parts):
+        return True
+    return posix.endswith((".tar.gz", ".pyc", ".pyo"))
+
+
+def collect_files() -> list[str]:
+    tracked = subprocess.check_output(["git", "ls-files", "-c"], cwd=ROOT, text=True).splitlines()
+    files = [_posix(f) for f in tracked if f.startswith(ALLOWED)]
+    files.extend(EXTRA)
+    # New untracked Contabo scripts (e.g. start-services.sh) must ship even before git add.
+    for child in (ROOT / "deploy" / "contabo").rglob("*"):
+        if child.is_file():
+            files.append(child.relative_to(ROOT).as_posix())
+    return files
 
 
 def main() -> int:
-    tracked = subprocess.check_output(["git", "ls-files", "-c"], cwd=ROOT, text=True).splitlines()
-    files = [f for f in tracked if f.startswith(ALLOWED)] + list(EXTRA)
+    files = collect_files()
     sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
     OUT.mkdir(exist_ok=True)
     target = OUT / f"bilshenz-contabo-{sha}-dirty.tar.gz"
@@ -66,6 +81,8 @@ def main() -> int:
         for rel in sorted(set(files)):
             path = ROOT / rel
             if not path.is_file():
+                continue
+            if _skip(rel):
                 continue
             if BLOCKED_NAME.search(rel):
                 print("skipped", rel)
@@ -81,6 +98,10 @@ def main() -> int:
             info.mode = 0o755 if rel.endswith(".sh") else 0o644
             tar.addfile(info, io.BytesIO(data))
             count += 1
+        stamp = f"{sha}-dirty\n".encode()
+        info = tarfile.TarInfo("BUNDLE_SHA")
+        info.size = len(stamp)
+        tar.addfile(info, io.BytesIO(stamp))
     if refused:
         target.unlink()
         print("REFUSED secret value in", refused, "- no bundle written")

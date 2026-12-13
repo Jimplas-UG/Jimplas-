@@ -10,8 +10,8 @@ export ANDROID_HOME=/opt/android-sdk
 export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 export EAS_BUILD=true BABEL_ENV=production NODE_ENV=production
-export EXPO_PUBLIC_DESK_API_URL=http://159.223.29.223:8791
-export EXPO_PUBLIC_BINANCE_API_URL=http://159.223.29.223:8766
+export EXPO_PUBLIC_DESK_API_URL=https://169-58-207-186.sslip.io
+export EXPO_PUBLIC_BINANCE_API_URL=https://169-58-207-186.sslip.io/v1/binance
 export EXPO_PUBLIC_DESK_REMOTE=1
 export EXPO_PUBLIC_BROKER_MODE=binance
 cd "$FRONTEND/android"

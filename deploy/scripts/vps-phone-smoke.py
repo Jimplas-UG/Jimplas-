@@ -8,7 +8,7 @@ import sys
 import urllib.error
 import urllib.request
 
-HOST = os.environ.get("VPS_HOST", "159.223.29.223")
+HOST = os.environ.get("VPS_HOST", "169.58.207.186")
 TOKEN = os.environ.get("BRIDGE_TOKEN", "c891511f887e44b19be9d92108eb1cb0fcce82e6b1cfc858")
 DESK = os.environ.get("DESK_API_KEY", "f44a0e6b7ea7b76418e484d6041e52da")
 KEY = os.environ.get("BINANCE_API_KEY", "").strip()
