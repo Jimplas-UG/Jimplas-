@@ -3,6 +3,24 @@
 export const RETRACE_ENTRY_PCT = 0.7;
 export const GAIN_THRESHOLD_PCT = 5.0;
 
+/** Live entry rules from the scanner status (fallback: legacy constants). */
+export function scannerRules(meta) {
+  const num = (v, d) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : d);
+  return {
+    variant: meta?.scanner_variant || null,
+    retracePct: num(meta?.retrace_entry_pct, RETRACE_ENTRY_PCT),
+    maxRetracePct: num(meta?.max_retrace_entry_pct, null),
+    gainPct: num(meta?.gain_threshold_pct, GAIN_THRESHOLD_PCT),
+    min24h: num(meta?.min_pct_24h, null),
+    max24h: num(meta?.max_pct_24h, null),
+    minVolUsd: num(meta?.min_quote_vol_24h, null),
+    tpPct: num(meta?.short_tp_pct, null),
+    stopPct: num(meta?.invalidation_pct, null),
+    blockHours: num(meta?.invalidation_cooldown_s, 0) / 3600,
+    hedges: meta?.recovery_hedges_enabled !== false,
+  };
+}
+
 /** Live trade statuses from the Python scanner (Short → Long 1 → Long 2). */
 export const ACTIVE_TRADE_STATUSES = new Set(['Short', 'Long 1', 'Long 2']);
 
@@ -52,14 +70,15 @@ export function pickPrimaryExecutionCandidate(rows, scannerMeta) {
   return (rows || []).find((r) => r.symbol === sym) || null;
 }
 
-export function executionStatusHint(row) {
+export function executionStatusHint(row, meta) {
   if (!row) return '';
+  const entryPct = scannerRules(meta).retracePct;
   if (row.status === 'Pending') {
-    return `Retrace ${Number(row.retracePct ?? 0).toFixed(2)}% ≥ ${RETRACE_ENTRY_PCT}% — armed for short entry`;
+    return `Retrace ${Number(row.retracePct ?? 0).toFixed(2)}% ≥ ${entryPct}% — armed for short entry`;
   }
   if (row.status === 'Watching') {
     const retrace = Number(row.retracePct ?? 0);
-    const need = Math.max(0, RETRACE_ENTRY_PCT - retrace);
+    const need = Math.max(0, entryPct - retrace);
     return `+${Number(row.pctGain ?? 0).toFixed(2)}% on ${row.timeframe || 'tick'} — waiting ${need.toFixed(2)}% more retrace`;
   }
   return '';

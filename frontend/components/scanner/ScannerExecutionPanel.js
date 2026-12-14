@@ -4,9 +4,8 @@ import { useBilshenzTheme } from '../../contexts/ThemeContext';
 import { PilotCard, PilotSectionTitle } from '../pilot/PilotUI';
 import { formatPairLabel } from '../../lib/futuresSymbol';
 import {
-  GAIN_THRESHOLD_PCT,
-  RETRACE_ENTRY_PCT,
   executionStatusHint,
+  scannerRules,
   formatScannerStatus,
   pickExecutionCandidates,
 } from '../../lib/scannerExecution';
@@ -33,10 +32,11 @@ function statusColor(status, C) {
   return C.dim;
 }
 
-function CandidateRow({ row, C }) {
+function CandidateRow({ row, meta, C }) {
+  const RETRACE_ENTRY_PCT = scannerRules(meta).retracePct;
   const retrace = Math.max(0, Number(row.retracePct ?? 0));
   const progress = Math.min(1, retrace / RETRACE_ENTRY_PCT);
-  const hint = executionStatusHint(row);
+  const hint = executionStatusHint(row, meta);
 
   return (
     <View
@@ -101,6 +101,9 @@ export default function ScannerExecutionPanel({ rows, scannerMeta, ready, execut
   const { colors: C } = useBilshenzTheme();
 
   const candidates = useMemo(() => pickExecutionCandidates(rows), [rows]);
+  const R = useMemo(() => scannerRules(scannerMeta), [scannerMeta]);
+  const GAIN_THRESHOLD_PCT = R.gainPct;
+  const RETRACE_ENTRY_PCT = R.retracePct;
   const visibleEvents = useMemo(() => {
     const raw = (executionEvents || []).filter(
       (e) => e.stage !== 'duplicate' && e.stage !== 'in_flight',
@@ -143,8 +146,14 @@ export default function ScannerExecutionPanel({ rows, scannerMeta, ready, execut
     <PilotCard style={{ marginBottom: spacing.md, padding: spacing.md }}>
       <PilotSectionTitle title="Execution queue" />
       <Text style={{ color: C.dim, fontSize: 11, lineHeight: 16, marginBottom: spacing.sm }}>
-        Short when a symbol gains ≥{GAIN_THRESHOLD_PCT}% (1m–15m), then retraces {RETRACE_ENTRY_PCT}% from the peak.
-        Recovery longs open at +2% and +4% against the short entry.
+        {R.variant ? `Strategy ${R.variant.toUpperCase()}: ` : ''}
+        {`Short when a symbol gains ≥${GAIN_THRESHOLD_PCT}% (1m–15m), then retraces ${RETRACE_ENTRY_PCT}%${R.maxRetracePct ? `–${R.maxRetracePct}%` : ''} from the peak.`}
+        {R.min24h && R.max24h ? ` 24h change ${R.min24h}–${R.max24h}%.` : ''}
+        {R.minVolUsd ? ` 24h volume ≥ $${Math.round(R.minVolUsd / 1e6)}M.` : ''}
+        {R.tpPct ? ` Take profit ${R.tpPct}%.` : ''}
+        {R.stopPct ? ` Stop ${R.stopPct}% (resting on Binance).` : ''}
+        {R.blockHours ? ` Coin blocked ${Math.round(R.blockHours)}h after a stop.` : ''}
+        {R.hedges ? ' Recovery longs open at +2% and +4% against the short entry.' : ' No recovery longs.'}
       </Text>
 
       {!ready ? (
@@ -152,7 +161,7 @@ export default function ScannerExecutionPanel({ rows, scannerMeta, ready, execut
           Syncing scanner…
         </Text>
       ) : candidates.length ? (
-        candidates.map((row) => <CandidateRow key={row.symbol} row={row} C={C} />)
+        candidates.map((row) => <CandidateRow key={row.symbol} row={row} meta={scannerMeta} C={C} />)
       ) : (
         <View
           style={{
