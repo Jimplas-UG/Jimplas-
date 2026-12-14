@@ -180,7 +180,11 @@ def assert_frozen_contract() -> dict[str, Any]:
 
     # Entry / adverse / TP / hedge pullback defaults (floors may raise short trail only).
     assert abs(ms.GAIN_THRESHOLD_PCT - GAIN_THRESHOLD_PCT) < 1e-9
-    assert abs(ms.RETRACE_ENTRY_PCT - RETRACE_ENTRY_PCT) < 1e-9
+    variant = (os.environ.get("SCANNER_VARIANT") or getattr(ms, "SCANNER_VARIANT", "") or "band_20_40").strip().lower()
+    if variant == "cand_a":
+        assert abs(ms.RETRACE_ENTRY_PCT - 3.0) < 1e-9
+    else:
+        assert abs(ms.RETRACE_ENTRY_PCT - RETRACE_ENTRY_PCT) < 1e-9
     assert abs(ms.LONG1_ADVERSE_PCT - LONG1_ADVERSE_PCT) < 1e-9
     assert abs(ms.LONG2_ADVERSE_PCT - LONG2_ADVERSE_PCT) < 1e-9
     variant = (os.environ.get("SCANNER_VARIANT") or getattr(ms, "SCANNER_VARIANT", "") or "band_20_40").strip().lower()
@@ -191,10 +195,16 @@ def assert_frozen_contract() -> dict[str, Any]:
         assert float(ms.MIN_PCT_24H) <= -1e8
         assert float(ms.MAX_PCT_24H) >= 1e8
     else:
-        assert variant == "band_20_40", f"unknown SCANNER_VARIANT {variant!r}"
+        assert variant in ("band_20_40", "cand_a"), f"unknown SCANNER_VARIANT {variant!r}"
+        if variant == "cand_a":
+            # Operator-ordered Dec 15 2026 testnet trial (gates: stress + replay match).
+            assert float(ms.MIN_QUOTE_VOL_24H) >= 30_000_000.0
+            assert int(ms.INVALIDATION_COOLDOWN_MS) >= 86_400_000
+            assert abs(float(ms.MIN_PCT_24H) - 22.0) < 1e-9
         assert abs(ms.SHORT_TP_PCT - 10.0) < 1e-9
         assert abs(float(ms.PAIR_INVALIDATION_PCT) - 8.0) < 1e-9
-        assert abs(float(ms.MIN_PCT_24H) - 20.0) < 1e-9
+        if variant == "band_20_40":
+            assert abs(float(ms.MIN_PCT_24H) - 20.0) < 1e-9
         assert abs(float(ms.MAX_PCT_24H) - 40.0) < 1e-9
         assert float(ms.MIN_QUOTE_VOL_24H) >= 15_000_000.0
         assert ms.RECOVERY_HEDGES_ENABLED is False

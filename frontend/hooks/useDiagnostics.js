@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchBinanceDiagnostics } from '../broker/binanceFuturesApi';
 
-/** Poll live VPS/Binance diagnostics — pauses when tab inactive. */
+const FAST_RETRY_MS = 2500;
+
+function streamsUp(d) {
+  return !!(
+    d?.ok &&
+    (d.user_data_stream?.ws_connected || d.scanner_stream?.ws_connected || d.tick_stream?.ws_connected)
+  );
+}
+
+/** Live VPS/Binance diagnostics. Re-checks every 2.5 s until streams are up, then slow interval. */
 export function useDiagnostics(baseUrl, { enabled = true, intervalMs = 12000 } = {}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -21,13 +30,28 @@ export function useDiagnostics(baseUrl, { enabled = true, intervalMs = 12000 } =
   useEffect(() => {
     mounted.current = true;
     if (!enabled || !baseUrl?.trim()) return undefined;
-    void refresh();
-    const id = setInterval(() => void refresh(), intervalMs);
-    return () => {
-      mounted.current = false;
-      clearInterval(id);
+    let timer = null;
+    let stopped = false;
+    const tick = async () => {
+      let j = null;
+      if (!enabled || !baseUrl?.trim()) return;
+      setLoading(true);
+      try {
+        j = await fetchBinanceDiagnostics(baseUrl, 6000);
+        if (mounted.current && !stopped) setData(j);
+      } finally {
+        if (mounted.current) setLoading(false);
+      }
+      if (stopped) return;
+      timer = setTimeout(tick, streamsUp(j) ? intervalMs : FAST_RETRY_MS);
     };
-  }, [baseUrl, enabled, intervalMs, refresh]);
+    void tick();
+    return () => {
+      stopped = true;
+      mounted.current = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [baseUrl, enabled, intervalMs]);
 
   return { diagnostics: data, loading, refresh };
 }

@@ -80,6 +80,15 @@ def test_guardian_rules() -> None:
     assert rules == ["DRAWDOWN", "LOSS_STREAK"], rules
     st["streak_reset_ms"] = 2
     assert [r for r, *_ in G.evaluate(snap, st, lim)] == ["DRAWDOWN"]
+    # option A: room under the $60 limit smaller than one $21 stop
+    lim2 = dict(lim, stop_reserve_usd=21, max_consec_losses=0)
+    st2 = {"peak_equity": 5000.0}
+    snap = {"equity": 4990.0, "floating": 0.0, "day_net": -38.0, "trips": [], "day": "d1"}
+    assert G.evaluate(snap, st2, lim2) == []
+    snap["day_net"] = -41.0
+    assert [r for r, *_ in G.evaluate(snap, st2, lim2)] == ["DAILY_ROOM"]
+    snap["day_net"] = -61.0
+    assert [r for r, *_ in G.evaluate(snap, st2, lim2)] == ["DAILY_LOSS"]
 
 
 def test_halt_file_drives_scanner_gate() -> None:

@@ -100,6 +100,7 @@ function TradeScreen({ pad, desk, scanner, onOpenProfile, active = true }) {
         diagnostics={diagnostics}
         loading={diagLoading}
         onRefresh={refreshDiag}
+        liveWs={!!scanner?.ready}
         style={{ marginBottom: spacing.md }}
       />
 

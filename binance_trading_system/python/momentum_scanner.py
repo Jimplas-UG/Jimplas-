@@ -103,6 +103,28 @@ if SCANNER_VARIANT == "band_20_40":
         PAIR_INVALIDATION_PCT = 8.0
     if "SCANNER_MIN_QUOTE_VOL_24H" not in os.environ:
         MIN_QUOTE_VOL_24H = max(MIN_QUOTE_VOL_24H, 15_000_000.0)
+# cand_a = band_20_40 plus three entry filters (1s tick replay Jul 28 – Dec 3 2026: +$762.85 / 396 trades,
+# PF 1.19, 15/19 green weeks, vs band_20_40 +$748.87 / PF 1.13 / 9/19). Testnet trial only.
+#   - wait for a 3% pullback from the pump peak (not 0.7%)
+#   - 24h quote volume >= $30M (not $15M)
+#   - after an INVALIDATION stop, block that coin for 24 h (not 20 min)
+#   - 24h band floor 22% (not 20%): Jul 28 - Dec 13 +$1,349 / PF 1.31 / t 2.80 in the 1s replay
+if SCANNER_VARIANT == "cand_a":
+    # Floor 22%: entries at +20-22% 24h lost money in both Jul-Sep and Oct-Dec (trend start, not exhaustion).
+    if "SCANNER_MIN_24H_PCT" not in os.environ:
+        MIN_PCT_24H = 22.0
+    if "SCANNER_MAX_24H_PCT" not in os.environ:
+        MAX_PCT_24H = 40.0
+    if "SCANNER_SHORT_TP_PCT" not in os.environ:
+        SHORT_TP_PCT = 10.0
+    if "SCANNER_INVALIDATION_PCT" not in os.environ:
+        PAIR_INVALIDATION_PCT = 8.0
+    if "SCANNER_RETRACE_PCT" not in os.environ:
+        RETRACE_ENTRY_PCT = 3.0
+    if "SCANNER_MIN_QUOTE_VOL_24H" not in os.environ:
+        MIN_QUOTE_VOL_24H = max(MIN_QUOTE_VOL_24H, 30_000_000.0)
+    if "SCANNER_INVALIDATION_COOLDOWN_MS" not in os.environ:
+        INVALIDATION_COOLDOWN_MS = max(INVALIDATION_COOLDOWN_MS, 86_400_000)
 # Primary short trail — bounce off the trough, only after a profitable MFE.
 SHORT_TRAIL_PULLBACK_PCT = clamp_pullback_pct(float(os.environ.get("SCANNER_SHORT_PULLBACK_PCT", "1.5")))
 SHORT_TRAIL_MIN_MFE_PCT = clamp_pullback_mfe_pct(

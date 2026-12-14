@@ -10,6 +10,9 @@ Limits (env, /etc/bilshenz.env):
     RISK_DAILY_LOSS_USD      60   UTC-day realized net (after fees) + floating
     RISK_MAX_DRAWDOWN_USD    150  equity below its high-water mark
     RISK_MAX_CONSEC_LOSSES   6    losing trades in a row (0 disables)
+    RISK_STOP_RESERVE_USD    0    option A: stop NEW entries for the rest of the UTC day once the room
+                                  left under the daily limit is smaller than one stop (~$21). Clears
+                                  itself at the next UTC day; the hard DAILY_LOSS halt does not.
     RISK_SYMBOL_REPEAT_BLOCK 0    1 = block a coin for 24h after 2 stops inside 6h
                                   (off by default: tick replay Jul–Sep did not support it)
 """
@@ -32,6 +35,7 @@ def limits() -> dict[str, float]:
         "max_drawdown_usd": C.env_float("RISK_MAX_DRAWDOWN_USD", 150.0),
         "max_consec_losses": C.env_float("RISK_MAX_CONSEC_LOSSES", 6),
         "symbol_repeat_block": C.env_float("RISK_SYMBOL_REPEAT_BLOCK", 0),
+        "stop_reserve_usd": C.env_float("RISK_STOP_RESERVE_USD", 0),
     }
 
 
@@ -88,6 +92,12 @@ def evaluate(snapshot: dict[str, Any], st: dict[str, Any], lim: dict[str, float]
     day_total = (snapshot["day_net"] or 0.0) + snapshot["floating"]
     if lim["daily_loss_usd"] > 0 and st.get("ack_day") != day and day_total <= -lim["daily_loss_usd"]:
         out.append(("DAILY_LOSS", f"day P&L {day_total:+.2f} ≤ -{lim['daily_loss_usd']:.0f}",
+                    {"day_total": round(day_total, 2), "day": day}))
+    elif (lim["daily_loss_usd"] > 0 and lim.get("stop_reserve_usd", 0) > 0 and st.get("ack_day") != day
+          and day_total <= -(lim["daily_loss_usd"] - lim["stop_reserve_usd"])):
+        room = lim["daily_loss_usd"] + day_total
+        out.append(("DAILY_ROOM", f"day P&L {day_total:+.2f}: ${room:.2f} left under the "
+                    f"${lim['daily_loss_usd']:.0f} limit, less than one stop (${lim['stop_reserve_usd']:.0f})",
                     {"day_total": round(day_total, 2), "day": day}))
     if lim["max_drawdown_usd"] > 0 and dd >= lim["max_drawdown_usd"]:
         out.append(("DRAWDOWN", f"drawdown {dd:.2f} from peak {peak:.2f} ≥ {lim['max_drawdown_usd']:.0f}",
@@ -152,6 +162,12 @@ def run() -> int:
     snap = {"equity": eq, "floating": floating, "day_net": day_net(cal, day), "trips": trips, "day": day}
     breaches = evaluate(snap, st, lim)
     g = read_guard()
+    if g.get("halted") and g.get("rule") == "DAILY_ROOM" and (g.get("data") or {}).get("day") != day:
+        # Option A only covers the day it fired on; a new UTC day starts with full room.
+        g.update({"halted": False, "cleared": C.now_iso(), "cleared_by": "new UTC day"})
+        write_guard(g)
+        C.alert(AGENT, "info", "DAILY_ROOM_CLEARED", f"new UTC day {day}: entries allowed again", dedupe_s=0)
+        g = read_guard()
     if breaches and not g.get("halted"):
         rule, reason, data = breaches[0]
         halt(reason, rule, data=data)

@@ -17,19 +17,24 @@ function Row({ label, value, color }) {
 /**
  * Live VPS / Binance diagnostics — no UI redesign, compact panel.
  */
-export default function DiagnosticsPanel({ diagnostics, loading, onRefresh, style }) {
+export default function DiagnosticsPanel({ diagnostics, loading, onRefresh, liveWs = false, style }) {
   const { colors: C } = useBilshenzTheme();
   const d = diagnostics || {};
+  // The app's own live scanner socket counts too: if it streams, the link is up.
   const wsOk =
+    !!liveWs ||
     d.user_data_stream?.ws_connected ||
     d.scanner_stream?.ws_connected ||
     d.tick_stream?.ws_connected;
-  const wsLabel = !d.ok && d.error
-    ? 'Unreachable'
-    : wsOk
-      ? 'Connected'
-      : 'Reconnecting…';
-  const wsColor = !d.ok && d.error ? C.amber : wsOk ? C.green : C.amber;
+  const checking = !diagnostics;
+  const wsLabel = wsOk
+    ? 'Connected'
+    : checking
+      ? 'Connecting…'
+      : !d.ok && d.error
+        ? 'Unreachable'
+        : 'Reconnecting…';
+  const wsColor = wsOk ? C.green : C.amber;
   const execMs = d.execution?.last_latency_ms ?? d.scanner?.last_exec_latency_ms;
 
   return (
