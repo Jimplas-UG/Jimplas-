@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-AGENTS = ("risk_guardian", "reconciler", "execution_quality", "edge_auditor")
+AGENTS = ("risk_guardian", "reconciler", "execution_quality", "edge_auditor", "strategy_sentinel")
 
 log = logging.getLogger("desk_agents")
 

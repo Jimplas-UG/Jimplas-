@@ -782,6 +782,27 @@ class ExecutionEngine:
                             except Exception as e:
                                 log.warning("EXEC_TP_FAIL coin=%s err=%s", sym, e)
                                 self._emit(signal, "tp_failed", error=str(e))
+                        if signal.sl is not None and hasattr(self._connector, "place_sl_market"):
+                            try:
+                                sl_price = float(signal.sl)
+                                ref = float(signal.reference_price or 0)
+                                fill_px = float(fill or 0)
+                                if fill_px > 0 and ref > 0:
+                                    # Same % distance from the real fill as the rule measures.
+                                    sl_price = fill_px * (sl_price / ref)
+                                sl_resp = self._connector.place_sl_market(
+                                    sym,
+                                    side,
+                                    sl_price,
+                                    float(order_resp.get("quantity") or signal.quantity),
+                                    client_id=f"{client_id}_SL",
+                                )
+                                if sl_resp.get("ok"):
+                                    log.info("EXEC_SL_OK coin=%s sl=%s order=%s", sym, sl_price, sl_resp.get("order_id"))
+                                else:
+                                    log.warning("EXEC_SL_REJECTED coin=%s err=%s", sym, sl_resp.get("error"))
+                            except Exception as e:
+                                log.warning("EXEC_SL_FAIL coin=%s err=%s", sym, e)
                         if hasattr(self._connector, "ensure_exchange_leverage"):
                             self._connector.ensure_exchange_leverage(sym, exchange_lev)
 

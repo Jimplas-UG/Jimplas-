@@ -1,7 +1,7 @@
 """Telegram desk bot — operator commands from the phone + daily CEO brief.
 
 Agents already PUSH alerts via common.alert(). This service adds the other direction:
-    /status   all 4 agents + entries allowed/halted + balance
+    /status   all 5 agents + entries allowed/halted + balance
     /pnl      today's P&L (UTC day) and open positions
     /trades   last closed round trips
     /alerts   last alerts
@@ -182,7 +182,7 @@ def view_alerts(n: int = 10) -> str:
 
 def view_report(name: str) -> str:
     name = name.strip().lower()
-    alias = {"risk": "risk_guardian", "recon": "reconciler", "execq": "execution_quality", "edge": "edge_auditor"}
+    alias = {"risk": "risk_guardian", "recon": "reconciler", "execq": "execution_quality", "edge": "edge_auditor", "sentinel": "strategy_sentinel"}
     name = alias.get(name, name)
     if name not in C.AGENTS:
         return "Agents: " + ", ".join(C.AGENTS) + " (or risk / recon / execq / edge)"
@@ -413,7 +413,8 @@ def build_brief(
     # 5 · operations
     L.append("\n⚙️ OPERATIONS")
     icon = {"OK": "🟢", "WARN": "🟠", "CRITICAL": "🔴", "HALTED": "⛔", "KILL": "🔴"}
-    names = {"risk_guardian": "Risk", "reconciler": "Books match", "execution_quality": "Execution"}
+    names = {"risk_guardian": "Risk", "reconciler": "Books match", "execution_quality": "Execution",
+             "strategy_sentinel": "Strategy lock"}
     for a, label in names.items():
         r = reports.get(a) or {}
         s = str(r.get("status") or "—")

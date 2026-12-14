@@ -74,6 +74,9 @@ RECONCILE_IDLE_MS = max(60_000, int(os.environ.get("SCANNER_RECONCILE_IDLE_MS", 
 MAX_RETRACE_ENTRY_PCT = float(os.environ.get("SCANNER_MAX_RETRACE_ENTRY_PCT", "12.0"))
 SHORT_TP_PCT = float(os.environ.get("SCANNER_SHORT_TP_PCT", "2.5"))
 TP_RESTORE_RETRY_S = float(os.environ.get("SCANNER_TP_RESTORE_RETRY_S", "300"))
+# Resting exchange stop at the INVALIDATION level (execution only — same 8% rule). The bot's own
+# 1-second check stays; the exchange order covers tick gaps and bot/server downtime.
+EXCHANGE_STOP_ENABLED = os.environ.get("SCANNER_EXCHANGE_STOP", "1").strip().lower() in ("1", "true", "yes", "on")
 # Recovery longs off by default. SCANNER_RECOVERY_HEDGES=1 restores Long 1 / Long 2.
 RECOVERY_HEDGES_ENABLED = os.environ.get("SCANNER_RECOVERY_HEDGES", "0").strip().lower() in ("1", "true", "yes", "on")
 # Adverse move for recovery longs — price rising ABOVE the primary short entry.
@@ -2093,8 +2096,18 @@ class MomentumScanner:
             if still_short:
                 log.warning("scanner %s SHORT_GONE deferred — bypass confirm still shows short", sym)
                 return True
-            log.info("scanner %s short closed on exchange — flattening full pair", sym)
-            self._close_all(coin, "SHORT_GONE_EXCHANGE", force=True)
+            # A resting exchange stop/TP closed it: keep the rule's reason so the 24 h coin block
+            # (INVALIDATION) and the ledger attribution stay correct.
+            gone_reason = "SHORT_GONE_EXCHANGE"
+            try:
+                if self._short_adverse_pct(coin) >= PAIR_INVALIDATION_PCT - 0.25:
+                    gone_reason = "INVALIDATION_EXCHANGE"
+                elif coin.short.tp_price and coin.price and coin.price <= float(coin.short.tp_price) * 1.0025:
+                    gone_reason = "SHORT_TP_EXCHANGE"
+            except Exception:  # noqa: BLE001
+                pass
+            log.info("scanner %s short closed on exchange (%s) — flattening full pair", sym, gone_reason)
+            self._close_all(coin, gone_reason, force=True)
             return False
 
         # Never leave orphan longs without the primary short — even in independent_legs_mode.
@@ -2298,6 +2311,18 @@ class MomentumScanner:
             except Exception as e:  # noqa: BLE001
                 log.info("TP_RESTORE_DEFER coin=%s err=%s", sym, e)
                 continue
+            place_sl = getattr(self._connector, "place_sl_market", None)
+            if EXCHANGE_STOP_ENABLED and callable(place_sl) and short.entry and not any(
+                str(o.get("type") or "").upper() in ("STOP_MARKET", "STOP") and str(o.get("side") or "").upper() == "BUY"
+                for o in rows
+            ):
+                sl_px = float(short.entry) * (1.0 + PAIR_INVALIDATION_PCT / 100.0)
+                if not coin.price or coin.price < sl_px:
+                    rs = place_sl(sym, "SELL", sl_px, float(short.qty), client_id=f"slr_{sym}_{int(now)}"[:36])
+                    if rs.get("ok"):
+                        log.info("SL_RESTORE_OK coin=%s sl=%s qty=%s order=%s", sym, sl_px, short.qty, rs.get("order_id"))
+                    else:
+                        log.warning("SL_RESTORE_FAIL coin=%s sl=%s err=%s", sym, sl_px, rs.get("error"))
             if any(
                 "TAKE_PROFIT" in str(o.get("type") or "").upper() and str(o.get("side") or "").upper() == "BUY"
                 for o in rows
@@ -2802,6 +2827,9 @@ class MomentumScanner:
             "min_quote_vol_24h": MIN_QUOTE_VOL_24H,
             "volume_map_ready": self._volume_map_ready,
             "invalidation_cooldown_s": INVALIDATION_COOLDOWN_MS // 1000,
+            "retrace_entry_pct": RETRACE_ENTRY_PCT,
+            "gain_threshold_pct": GAIN_THRESHOLD_PCT,
+            "invalidation_pct": PAIR_INVALIDATION_PCT,
             "episode_cooldown_s": EPISODE_COOLDOWN_MS // 1000,
             "reconcile_interval_ms": RECONCILE_INTERVAL_MS,
             "reconcile_idle_ms": RECONCILE_IDLE_MS,
@@ -3401,11 +3429,18 @@ class MomentumScanner:
                 magic=MAGIC_SHORT,
                 leg="SHORT",
                 tp=tp,
+                sl=entry * (1.0 + PAIR_INVALIDATION_PCT / 100.0) if EXCHANGE_STOP_ENABLED else None,
                 signal_id=signal_id,
                 signal_ts_ms=int(time.time() * 1000),
                 partition_usd=self._partition_usd,
                 partition_pct=self._short_pct,
                 margin_type="ISOLATED",
+            )
+            # Audit line for the strategy sentinel: every entry's rule inputs, as the bot saw them.
+            log.info(
+                "ENTRY_CONTEXT coin=%s variant=%s pct24h=%.3f vol24h=%.0f qual=%.3f retrace=%.3f price=%s tp=%s",
+                sym, SCANNER_VARIANT, float(coin.pct_24h or 0.0), float(coin.quote_vol_24h or 0.0),
+                float(coin.qualifying_pct or 0.0), float(coin.retrace_pct or 0.0), entry, tp,
             )
             self._emit_signal(coin, "executing")
             r = self._engine.execute(signal)
@@ -4229,6 +4264,8 @@ class MomentumScanner:
                     blocked_at = float(fail_cache.get((sym, "reduce_blocked")) or 0.0)
                     if blocked_at > 0 and (time.time() - blocked_at) < 300.0 and reason in (
                         "SHORT_GONE_EXCHANGE",
+                        "INVALIDATION_EXCHANGE",
+                        "SHORT_TP_EXCHANGE",
                         "NAKED_LEVERAGE_LOCK",
                     ):
                         log.warning(

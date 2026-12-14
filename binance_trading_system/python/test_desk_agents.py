@@ -423,7 +423,90 @@ def test_reconciler_balance_uses_binance_ledger() -> None:
         C.bridge_get, L.refresh = orig_get, orig_ref
 
 
+def test_strategy_sentinel_rules() -> None:
+    from desk_agents import strategy_sentinel as SS
+
+    knobs = {"scanner_variant": "cand_a", "min_pct_24h": 22.0, "max_pct_24h": 40.0, "short_tp_pct": 10.0,
+             "invalidation_pct": 8.0, "retrace_entry_pct": 3.0, "gain_threshold_pct": 5.0,
+             "min_quote_vol_24h": 30e6, "invalidation_cooldown_s": 86400, "recovery_hedges_enabled": False,
+             "one_trade_at_a_time": True, "max_retrace_entry_pct": 12.0}
+    good = {"variant": "cand_a", "pct24h": 25.0, "vol24h": 50e6, "qual": 6.0, "retrace": 3.4}
+    assert SS.rule_breaches(good, knobs) == []
+    bad = dict(good, pct24h=21.0, vol24h=20e6, retrace=1.0)
+    b = SS.rule_breaches(bad, knobs)
+    assert len(b) == 3 and "24h" in b[0], b
+    assert SS.diff({"a": 1, "b": 2.0}, {"a": 1, "b": 2.0}) == []
+    assert SS.diff({"a": 1}, {"a": 2}) == ["a: 1 → 2"]
+    h = 3600_000
+    fc = SS.DEFAULT_FORECAST
+    trips = [
+        {"id": "X1", "symbol": "XUSDT", "leg": "SHORT", "entry_ms": 0, "exit_ms": 1 * h, "status": "closed",
+         "reason": "INVALIDATION", "ret_pct": -8.1, "fees": 0.25, "entry_px": 1.0, "qty": 250, "net": -20.5},
+        # back on the same coin 2h after the stop: cooldown breach
+        {"id": "X2", "symbol": "XUSDT", "leg": "SHORT", "entry_ms": 3 * h, "exit_ms": 4 * h, "status": "closed",
+         "reason": "SHORT_TP", "ret_pct": 9.9, "fees": 0.25, "entry_px": 1.0, "qty": 250, "net": 24.5},
+        # opened before X3 closed: overlap; 10x size: size drift; bad stop fill: slippage
+        {"id": "Y1", "symbol": "YUSDT", "leg": "SHORT", "entry_ms": 5 * h, "exit_ms": 7 * h, "status": "closed",
+         "reason": "INVALIDATION", "ret_pct": -10.5, "fees": 0.25, "entry_px": 1.0, "qty": 2500, "net": -26},
+        {"id": "Z1", "symbol": "ZUSDT", "leg": "SHORT", "entry_ms": 6 * h, "exit_ms": 8 * h, "status": "closed",
+         "reason": "SHORT_TP", "ret_pct": 9.9, "fees": 0.25, "entry_px": 1.0, "qty": 250, "net": 24.5},
+    ]
+    codes = sorted({c for c, *_ in SS.trade_checks(trips, [], knobs, fc)})
+    assert codes == ["COOLDOWN", "ONE_SLOT", "SIZE_DRIFT", "STOP_SLIPPAGE"], codes
+    clean = [dict(trips[0]), dict(trips[3], entry_ms=30 * h, exit_ms=31 * h)]
+    assert SS.trade_checks(clean, [], knobs, fc) == []
+    losers = [{"net": -21.0, "exit_ms": i * h} for i in range(1, 16)]
+    st, fx = SS.forecast_checks(losers, fc, 16 * h)
+    got = {c for c, *_ in fx}
+    assert {"LOSS_STREAK", "DRAWDOWN", "BAD_MONTH"} <= got, got
+    assert st["worst_losing_streak"] == 15
+    print("OK sentinel: rule breaches, config diff, cooldown/overlap/size/slippage, forecast drift")
+
+
+def test_exchange_stop_restore() -> None:
+    import momentum_scanner as M
+
+    class Conn:
+        cfg = type("Cfg", (), {"paper": False})()
+
+        def __init__(self, orders):
+            self.orders, self.tp, self.sl = orders, [], []
+
+        def open_orders(self, sym):
+            return self.orders
+
+        def place_tp_market(self, sym, side, tp, qty, *, client_id):
+            self.tp.append(tp)
+            return {"ok": True, "order_id": 1}
+
+        def place_sl_market(self, sym, side, sl, qty, *, client_id):
+            self.sl.append((side, round(sl, 6), qty, len(client_id) <= 36))
+            return {"ok": True, "order_id": 2}
+
+    class Fake:
+        pass
+
+    os.environ["SCANNER_EXEC"] = "1"
+    os.environ.pop("FORWARD_DRY_RUN", None)
+    coin = M.CoinStrategy(symbol="MIRAUSDT", price=0.0331)
+    coin.short = M.LegPosition(side="SELL", entry=0.033, qty=7575, leverage=5, magic=1, tp_price=0.0297)
+    s = Fake()
+    s._coins, s._connector = {"MIRAUSDT": coin}, Conn([])
+    M.MomentumScanner._ensure_short_tp_orders(s, {"MIRAUSDT"})
+    want = round(0.033 * (1 + M.PAIR_INVALIDATION_PCT / 100.0), 6)
+    assert s._connector.sl == [("SELL", want, 7575.0, True)], s._connector.sl
+    assert s._connector.tp == [0.0297]
+    s2 = Fake()
+    s2._coins, s2._connector = {"MIRAUSDT": coin}, Conn([{"type": "STOP_MARKET", "side": "BUY"},
+                                                          {"type": "TAKE_PROFIT_MARKET", "side": "BUY"}])
+    M.MomentumScanner._ensure_short_tp_orders(s2, {"MIRAUSDT"})
+    assert s2._connector.sl == [] and s2._connector.tp == []
+    print("OK exchange stop restored at the INVALIDATION level when missing; left alone when resting")
+
+
 if __name__ == "__main__":
+    test_exchange_stop_restore()
+    test_strategy_sentinel_rules()
     test_reconciler_balance_uses_binance_ledger()
     test_agent_views()
     test_ceo_brief()

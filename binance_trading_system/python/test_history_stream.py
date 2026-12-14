@@ -171,7 +171,30 @@ def test_testnet_header_weight_does_not_pause() -> None:
     print("OK testnet header weight only pauses at hard limit; mainnet unchanged")
 
 
+def test_exchange_stop_goes_to_algo_service() -> None:
+    c = BinanceConnector(BinanceConfig())
+    calls = []
+
+    def fake(method, path, params=None, signed=False, timeout=10.0, *a, **kw):
+        calls.append((method, path, dict(params or {})))
+        return {"algoId": 778} if path == "/fapi/v1/algoOrder" else {}
+
+    c._request = fake
+    c._request_keepalive = fake
+    c.get_symbol_spec = lambda sym: {"tickSize": 0.00001, "stepSize": 1.0}
+    c.is_hedge_mode = lambda: True
+    r = c.place_sl_market("MIRAUSDT", "SELL", 0.03564, 7575.4, client_id="BSV32_SHORT_abc_SL")
+    assert r == {"ok": True, "order_id": 778}, r
+    m, path, p = calls[-1]
+    assert (m, path) == ("POST", "/fapi/v1/algoOrder")
+    assert p["type"] == "STOP_MARKET" and p["side"] == "BUY" and p["positionSide"] == "SHORT"
+    assert p["workingType"] == "CONTRACT_PRICE" and abs(float(p["triggerPrice"]) - 0.03564) < 1e-12
+    assert float(p["quantity"]) == 7575.0 and "reduceOnly" not in p
+    print("OK exchange stop: STOP_MARKET via Algo API, last-price trigger, hedge SHORT side")
+
+
 if __name__ == "__main__":
+    test_exchange_stop_goes_to_algo_service()
     test_testnet_header_weight_does_not_pause()
     test_wallet_follows_account_update_stream()
     test_calendar_cached_until_a_close()

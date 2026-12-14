@@ -3,7 +3,8 @@
 #   sudo bash desk-agents.sh status                 one-screen summary of all 4 agents + halt state
 #   sudo bash desk-agents.sh report [agent]         today's markdown report(s)
 #   sudo bash desk-agents.sh alerts [N]             last N alerts (default 20)
-#   sudo bash desk-agents.sh run <agent>            run one agent now (risk_guardian|reconciler|execution_quality|edge_auditor)
+#   sudo bash desk-agents.sh run <agent>            run one agent now (risk_guardian|reconciler|execution_quality|edge_auditor|strategy_sentinel)
+#   sudo bash desk-agents.sh approve "note"         lock the current strategy/settings/code as approved (sentinel baseline)
 #   sudo bash desk-agents.sh halt "reason"          stop NEW entries now (exits keep running)
 #   sudo bash desk-agents.sh resume [--reset-peak] [--ack-day] [--reset-streak]
 #   sudo bash desk-agents.sh baseline               rewrite the edge auditor's backtest forecast
@@ -45,6 +46,7 @@ PYEOF
   halt) "$VENV" -m desk_agents.risk_guardian halt "${1:?reason}" ;;
   resume) "$VENV" -m desk_agents.risk_guardian resume "$@" ;;
   baseline) "$VENV" -m desk_agents.make_baseline ;;
+  approve) "$VENV" -m desk_agents.strategy_sentinel approve "${1:?note}"; bash "$0" status ;;
   timers) systemctl list-timers 'bilshenz-agent-*' --all --no-pager ;;
   telegram-setup)
     "$VENV" -m desk_agents.telegram_bot setup
@@ -56,5 +58,5 @@ PYEOF
   ack) "$VENV" -m desk_agents.execution_quality ack "${1:-fixed}"; bash "$0" status ;;
   telegram-test) "$VENV" -m desk_agents.telegram_bot test ;;
   telegram-off) systemctl disable --now bilshenz-telegram-bot.service ;;
-  *) sed -n 2,15p "$0"; exit 1 ;;
+  *) sed -n 2,16p "$0"; exit 1 ;;
 esac

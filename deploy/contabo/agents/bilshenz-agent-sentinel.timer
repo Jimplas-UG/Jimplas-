@@ -1,0 +1,11 @@
+[Unit]
+Description=Bilshenz strategy sentinel (every 5 minutes)
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=bilshenz-agent@strategy_sentinel.service
+
+[Install]
+WantedBy=timers.target

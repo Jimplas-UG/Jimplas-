@@ -1623,6 +1623,40 @@ class BinanceConnector:
         except Exception as e:
             return {"ok": False, "error": str(e)}
 
+    def place_sl_market(
+        self,
+        symbol: str,
+        entry_side: str,
+        stop_price: float,
+        quantity: float,
+        *,
+        client_id: str,
+    ) -> dict[str, Any]:
+        """Resting STOP_MARKET on Binance at the bot's own stop level. Triggers on last price
+        (CONTRACT_PRICE), the same price the bot's INVALIDATION rule reads, and keeps working
+        when the bot is down or a 1-second tick gap jumps past the level (MIRA Dec 14: -10%)."""
+        sym = symbol.upper()
+        info = self.get_symbol_spec(sym)
+        self.cfg.symbol = sym
+        sp = round_to_tick(float(stop_price), info["tickSize"])
+        qty = round_to_step(float(quantity), info["stepSize"])
+        exit_side = "SELL" if entry_side.upper() == "BUY" else "BUY"
+        params = self._conditional_close_params(
+            symbol=sym,
+            exit_side=exit_side,
+            order_type="STOP_MARKET",
+            stop_price=sp,
+            quantity=qty,
+            client_order_id=client_id,
+            entry_side=entry_side,
+            working_type="CONTRACT_PRICE",
+        )
+        try:
+            resp = self._post_conditional(params, keepalive=True)
+            return {"ok": True, "order_id": resp.get("orderId")}
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+
     def symbol_spec(self, symbol: str | None = None, pip_size: float | None = None) -> dict[str, Any]:
         sym = (symbol or self.cfg.symbol).upper()
         if sym != self.cfg.symbol.upper():
@@ -1869,6 +1903,7 @@ class BinanceConnector:
         quantity: float,
         client_order_id: str,
         entry_side: str,
+        working_type: str = "MARK_PRICE",
     ) -> dict[str, Any]:
         """TP/SL reduce orders — hedge mode must not include reduceOnly."""
         params: dict[str, Any] = {
@@ -1877,7 +1912,7 @@ class BinanceConnector:
             "type": order_type,
             "stopPrice": stop_price,
             "quantity": quantity,
-            "workingType": "MARK_PRICE",
+            "workingType": working_type,
             "newClientOrderId": client_order_id[:36],
         }
         if self.is_hedge_mode():

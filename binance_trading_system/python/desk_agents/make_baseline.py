@@ -36,6 +36,17 @@ REPLAYS = {
         "win_pct": 48.5,
         "by_reason": {"SHORT_TP": [230, 5853.86], "STOP": [253, -5305.52], "DAY_END_MARK": [12, 44.98]},
     },
+    "cand_a_2m": {
+        "label": "fixed CAND_A (3% pullback, $30M vol, 22-40% band, 24h coin block), 1s replay",
+        "window": "2026-10-14..2026-12-13",
+        "days": 61,
+        "trades": 214,
+        "net": 535.03,
+        "profit_factor": 1.24,
+        "max_drawdown": 272.76,
+        "win_pct": 51.9,
+        "by_reason": {"SHORT_TP": [103, 2623.21], "STOP": [102, -2194.23], "DAY_END_MARK": [9, 106.03]},
+    },
 }
 
 
@@ -49,6 +60,23 @@ def _std_from_split(by_reason: dict[str, list[float]], n: int, mean: float) -> f
 
 
 def build() -> dict:
+    import os
+    if os.environ.get("SCANNER_VARIANT", "").strip().lower() == "cand_a":
+        r = REPLAYS["cand_a_2m"]
+        mean = r["net"] / r["trades"]
+        std = _std_from_split(r["by_reason"], r["trades"], mean)
+        sr = r["by_reason"]
+        return {
+            "strategy": "cand_a", "notional_usd": 250.0, "per_trade_std": round(std, 3), "primary": "cand_a_2m",
+            "replays": {"cand_a_2m": {**{k: v for k, v in r.items() if k != "by_reason"},
+                                      "mean_per_trade": round(mean, 4), "trades_per_day": round(r["trades"] / r["days"], 2)}},
+            "tp_share": round(sr["SHORT_TP"][0] / r["trades"], 3),
+            "avg_win": round(sr["SHORT_TP"][1] / sr["SHORT_TP"][0], 2),
+            "avg_loss": round(sr["STOP"][1] / sr["STOP"][0], 2),
+            "note": (f"CAND_A edge is thin: PF {r['profit_factor']} in the replay. ~"
+                     f"{int((2 * std / max(mean, 1e-9)) ** 2)} trades are needed before live results can show "
+                     "a positive edge at 2σ."),
+        }
     et = REPLAYS["every_tick"]
     et_mean = et["net"] / et["trades"]
     std = _std_from_split(et["by_reason"], et["trades"], et_mean)
