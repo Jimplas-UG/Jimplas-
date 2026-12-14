@@ -144,6 +144,11 @@ class BinanceUserDataStream:
                 status,
             )
         elif et == "ACCOUNT_UPDATE":
+            if hasattr(self._connector, "note_account_update"):
+                try:
+                    self._connector.note_account_update(payload.get("a") or {})
+                except Exception as e:  # noqa: BLE001
+                    log.warning("account update -> balance: %s", e)
             if hasattr(self._connector, "invalidate_positions_cache"):
                 self._connector.invalidate_positions_cache()
             if hasattr(self._connector, "_invalidate_fresh_book"):
@@ -184,6 +189,9 @@ class BinanceUserDataStream:
                     open_timeout=8,
                 ) as ws:
                     self._ws_connected = True
+                    self._connector._user_stream_live = True
+                    # Changes during the gap were not pushed — make the next status read REST once.
+                    self._connector._last_good_account_ts = 0.0
                     self._last_error = None
                     backoff = RECONNECT_MIN_SEC
                     log.info("user data stream connected")
@@ -203,6 +211,7 @@ class BinanceUserDataStream:
                 log.warning("user data stream error: %s", e)
             finally:
                 self._ws_connected = False
+                self._connector._user_stream_live = False
             if not self._running:
                 break
             await asyncio.sleep(backoff)

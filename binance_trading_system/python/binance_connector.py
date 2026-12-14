@@ -504,6 +504,7 @@ class BinanceConnector:
         *,
         signed: bool = False,
         host: str | None = None,
+        path: str | None = None,
     ) -> None:
         if getattr(self, "_rest_ban_strikes", 0) and self.rest_ban_left() <= 0:
             self._rest_ban_strikes = 0
@@ -515,8 +516,24 @@ class BinanceConnector:
         w = _float_or_none(used_weight)
         if w is None:
             return
-        self._used_weight_1m = w
         minute = int(time.time() // 60)
+        prev = float(getattr(self, "_used_weight_1m", 0.0) or 0.0)
+        if (
+            int(getattr(self, "_used_weight_minute", -1)) == minute
+            and w - prev >= 300
+            and not self._header_weight_unreliable()
+        ):
+            # Testnet bills some reads 100x the docs — name the call so it can be removed.
+            log.warning("WEIGHT_JUMP +%.0f (%.0f→%.0f) after %s", w - prev, prev, w,
+                        path or getattr(self, "_last_rest_path", "?"))
+        if self._header_weight_unreliable() and w < REST_WEIGHT_HARD_LIMIT:
+            # Testnet's header jumps by ~800 between its own load-balanced nodes while this
+            # process sends ~20 light calls/min and never gets a 429. Pausing on it blocked
+            # closes and TP checks. Keep the reading for logs; let the local tally and
+            # real 429/418 replies drive the pause.
+            self._testnet_header_weight = w
+            return
+        self._used_weight_1m = w
         self._used_weight_minute = minute
         self._local_weight = max(float(getattr(self, "_local_weight", 0.0) or 0.0), w)
         self._local_weight_minute = minute
@@ -530,7 +547,7 @@ class BinanceConnector:
                 secs += 25.0
             # Testnet full-book blowouts stay in the rolling 60s window — hold ≥75s so
             # the next reconcile cannot re-arm HARD every minute into a 418.
-            if w >= REST_WEIGHT_SOFT_LIMIT:
+            if w >= REST_WEIGHT_SOFT_LIMIT and not self._header_weight_unreliable():
                 secs = max(secs, 75.0)
             until = time.monotonic() + secs
             if until > getattr(self, "_weight_cool_until", 0.0):
@@ -550,6 +567,11 @@ class BinanceConnector:
                     w,
                     secs,
                 )
+
+    def _header_weight_unreliable(self) -> bool:
+        if os.environ.get("TESTNET_TRUST_WEIGHT_HEADER", "0") == "1":
+            return False
+        return bool(getattr(self.cfg, "testnet", False))
 
     def _weight_pause_left(self) -> float:
         """Seconds left in weight pause — cool timer OR remainder of the hot UTC minute."""
@@ -599,6 +621,7 @@ class BinanceConnector:
         return 5.0
 
     def _reserve_local_weight(self, method: str, path: str, params: dict[str, Any] | None) -> float:
+        self._last_rest_path = f"{method} {path}"
         est = self._estimate_request_weight(method, path, params)
         lock = getattr(self, "_weight_budget_lock", None)
         if lock is None:
@@ -638,6 +661,7 @@ class BinanceConnector:
             "_position_side_qty",
             "api_close",
             "api_close_all",
+            "_ensure_short_tp_orders",
         }
     )
 
@@ -694,6 +718,8 @@ class BinanceConnector:
                 if close_path == "/fapi/v1/order" and close_symbol:
                     return
                 if "positionRisk" in close_path and close_symbol:
+                    return
+                if close_symbol and close_path in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
                     return
             left = self._weight_pause_left()
             projected = float(getattr(self, "_local_weight", 0.0) or 0.0)
@@ -846,6 +872,7 @@ class BinanceConnector:
                 resp.getheader("X-MBX-USED-WEIGHT-1M"),
                 signed=signed,
                 host=host,
+                path=path,
             )
             return json.loads(body) if body else {}
         except Exception:
@@ -940,6 +967,7 @@ class BinanceConnector:
                         resp.headers.get("X-MBX-USED-WEIGHT-1M"),
                         signed=signed,
                         host=urllib.parse.urlparse(root).hostname,
+                        path=path,
                     )
                     return out
             except urllib.error.HTTPError as e:
@@ -1147,6 +1175,28 @@ class BinanceConnector:
         except Exception as e:
             log.debug("persist history cache: %s", e)
 
+    def income_summary(self, since_ms: int) -> dict[str, Any]:
+        """Every Binance income row since since_ms, summed by type — the exchange's own ledger of
+        what moved the wallet. Cached 5 min (income is a heavy endpoint)."""
+        key = int(since_ms)
+        cache = getattr(self, "_income_summary_cache", None) or {}
+        hit = cache.get(key)
+        if hit and time.time() - hit[0] < float(os.environ.get("INCOME_SUMMARY_TTL_S", "300") or 300):
+            return dict(hit[1])
+        rows = self._fetch_realized_income_rows(key, income_type="")
+        by: dict[str, float] = {}
+        n: dict[str, int] = {}
+        for r in rows:
+            if int(r.get("time") or 0) < key:
+                continue
+            t = str(r.get("incomeType") or "OTHER")
+            by[t] = by.get(t, 0.0) + float(r.get("income") or 0)
+            n[t] = n.get(t, 0) + 1
+        out = {"ok": True, "since_ms": key, "total": round(sum(by.values()), 8),
+               "by_type": {k: round(v, 8) for k, v in by.items()}, "count": n}
+        self._income_summary_cache = {key: (time.time(), out)}
+        return dict(out)
+
     def _fetch_realized_income_rows(self, since_ms: int = 0, income_type: str = "REALIZED_PNL") -> list[dict[str, Any]]:
         """Paginate REALIZED_PNL income — calendar must not miss days beyond 1000 legs."""
         # One history read waits out the weight minute instead of returning yesterday's
@@ -1159,7 +1209,9 @@ class BinanceConnector:
         rows: list[dict[str, Any]] = []
         cursor = max(0, int(since_ms or 0))
         for _ in range(32):
-            params: dict[str, Any] = {"incomeType": income_type, "limit": 1000}
+            params: dict[str, Any] = {"limit": 1000}
+            if income_type:  # "" = every type (realized, fees, funding, transfers…)
+                params["incomeType"] = income_type
             if cursor > 0:
                 params["startTime"] = cursor
             batch = self._request(
@@ -2002,9 +2054,60 @@ class BinanceConnector:
             self._last_good_account_ts = time.time()
         return acct
 
+    def note_account_update(self, a: dict[str, Any] | None) -> None:
+        """Binance private-stream ACCOUNT_UPDATE: the wallet balance pushed by the exchange.
+
+        REST balance reads are skipped during weight pauses (frequent on testnet), which left the
+        desk showing a wallet minutes old (Dec 14: 4941.97 shown, 4952.75 real). Every balance
+        change (fills, fees, funding, transfers) arrives here first, so apply it at once.
+        """
+        if not isinstance(a, dict):
+            return
+        wb = None
+        for row in a.get("B") or []:
+            if str(row.get("a") or "").upper() == "USDT":
+                try:
+                    wb = float(row.get("wb"))
+                except (TypeError, ValueError):
+                    wb = None
+        if wb is None:
+            return
+        prev = dict(self._last_good_account or {})
+        old = prev.get("balance")
+        profit = float(prev.get("profit") or 0.0)
+        acct = {
+            "login": prev.get("login") or (self.cfg.api_key[:8] + "…" if self.cfg.api_key else ""),
+            "server": "testnet" if self.cfg.testnet else "mainnet",
+            "currency": "USDT",
+            "trade_allowed": True,
+            "leverage": prev.get("leverage", int(self.cfg.leverage)),
+            "margin_type": prev.get("margin_type", self.cfg.margin_type),
+            **{k: v for k, v in prev.items() if k not in ("stale", "warning")},
+            "balance": wb,
+            "equity": wb + profit,
+            "profit": profit,
+        }
+        if old is not None and prev.get("margin_free") is not None:
+            acct["margin_free"] = float(prev["margin_free"]) + (wb - float(old))
+        self._last_good_account = acct
+        self._last_good_account_ts = time.time()
+        self._account_stream_ts = time.time()
+        reason = str(a.get("m") or "")
+        if reason and reason not in ("ORDER",):
+            log.info("ACCOUNT_UPDATE %s wallet=%.4f (was %s)", reason, wb, old)
+
+    def account_stream_live(self) -> bool:
+        return bool(getattr(self, "_user_stream_live", False))
+
     def _sticky_account(self, *, warning: str | None = None) -> dict[str, Any]:
         if self._last_good_account:
             out = dict(self._last_good_account)
+            # With the private stream up, every wallet change is pushed to us — the cached
+            # balance is current even when REST is paused.
+            if self.account_stream_live():
+                out.pop("stale", None)
+                out.pop("warning", None)
+                return out
             out["stale"] = True
             if warning:
                 out["warning"] = warning

@@ -365,7 +365,57 @@ def test_agent_views() -> None:
     assert T.agent_views({}, now) == ["No agent reports yet."]
 
 
+def test_reconciler_balance_uses_binance_ledger() -> None:
+    """Dec 14: bridge showed 4941.97 (stale REST) while Binance had 4952.75 — the check must use the
+    exchange's own income ledger and never call a stale balance a mismatch."""
+    state = {"bal": 4958.76, "stale": False, "income": 0.0}
+
+    def fake(path, params=None, timeout=15.0):
+        if path == "/api/status":
+            return {"mode": "testnet", "connected": True, "can_execute": True,
+                    "account": {"balance": state["bal"], **({"stale": True} if state["stale"] else {})}}
+        if path == "/api/positions":
+            return {"positions": []}
+        if path == "/api/scanner/snapshot":
+            return {"active_symbol": None, "last_tick_age_s": 0.5, "exec_block": None}
+        if path == "/api/trade-calendar":
+            return {"ok": True, "days": [], "total_pnl": 0}
+        if path == "/api/logs":
+            return {"deals": []}
+        if path == "/api/income-summary":
+            return {"ok": True, "total": state["income"], "by_type": {"REALIZED_PNL": state["income"]}}
+        raise C.BridgeError(path)
+
+    orig_get, orig_ref = C.bridge_get, L.refresh
+    C.bridge_get, L.refresh = fake, (lambda mode: None)
+    rep = C.agent_dir() / "reports" / "reconciler.json"
+    statef = C.agent_dir() / "reconciler-state.json"
+    try:
+        if statef.exists():
+            statef.unlink()
+        R.run()  # baseline
+        bal = lambda: next(c for c in C.load_json(rep, {})["checks"] if c["check"] == "BALANCE")
+        assert bal()["level"] == "ok"
+        state.update(bal=4952.75, income=-6.01)  # trades + fees + funding moved the wallet
+        R.run()
+        assert bal()["level"] == "ok" and "= Binance ledger" in bal()["detail"], bal()
+        state.update(bal=4941.97, stale=True)  # stale bridge balance: unknown, not a mismatch
+        R.run()
+        assert bal()["level"] == "ok" and "stale" in bal()["detail"], bal()
+        state.update(stale=False, bal=4940.0)  # real gap: only after it persists
+        R.run()
+        assert bal()["level"] == "ok" and "settling" in bal()["detail"], bal()
+        st = C.load_json(statef, {})
+        st["since"]["BALANCE"] -= 601
+        C.save_json(statef, st)
+        R.run()
+        assert bal()["level"] == "critical", bal()
+    finally:
+        C.bridge_get, L.refresh = orig_get, orig_ref
+
+
 if __name__ == "__main__":
+    test_reconciler_balance_uses_binance_ledger()
     test_agent_views()
     test_ceo_brief()
     test_telegram_commands()

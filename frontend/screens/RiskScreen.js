@@ -2,9 +2,11 @@ import React, { memo } from 'react';
 import { View } from 'react-native';
 import InstitutionalRiskDesk from '../components/InstitutionalRiskDesk';
 import { useBilshenzTheme } from '../contexts/ThemeContext';
+import { useBinanceBridge } from '../contexts/BinanceBridgeContext';
 
 function RiskScreen({ pad, desk, onOpenProfile, active = true }) {
   const { colors: C, styles } = useBilshenzTheme();
+  const { sessionExec, linkHealth, restCoolS } = useBinanceBridge();
   const {
     baseUrl,
     connected,
@@ -46,6 +48,10 @@ function RiskScreen({ pad, desk, onOpenProfile, active = true }) {
         onBrokerCloseMsg={(msg) => desk.setLastBrokerMsg(`Close: ${msg}`)}
         feedReady={brokerFeed.feedReady}
         feedError={brokerFeed.feedError}
+        linkHealth={linkHealth}
+        restCoolS={restCoolS}
+        execReady={sessionExec?.canExecute === true}
+        execBlock={sessionExec?.block}
         onOpenProfile={onOpenProfile}
       />
     </View>

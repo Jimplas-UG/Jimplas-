@@ -95,6 +95,10 @@ export default function InstitutionalRiskDesk({
   onBrokerCloseMsg,
   feedReady,
   feedError,
+  linkHealth,
+  restCoolS = 0,
+  execReady,
+  execBlock,
   onOpenProfile,
 }) {
   const { colors: C } = useBilshenzTheme();
@@ -132,6 +136,10 @@ export default function InstitutionalRiskDesk({
           feedReady={feedReady}
           feedError={feedError}
           connected={brokerConnected}
+          linkHealth={linkHealth}
+          restCoolS={restCoolS}
+          execReady={execReady}
+          execBlock={execBlock}
           onPressConnect={onOpenProfile}
         />
       </View>

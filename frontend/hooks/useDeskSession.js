@@ -73,6 +73,9 @@ export function useDeskSession({ enabled = true, loadBars = true, pollTicks = tr
     lastSyncKeyRef.current = syncKey;
 
     const r = await syncScannerBridgeState(baseUrl, { config: cfg }, { retries: 3, delayMs: 700 });
+    if (r.serverHalted && !cfg.emergencyStop) {
+      riskDesk.updateConfig({ emergencyStop: true, pauseNewTrades: true });
+    }
     if (!r.ok) {
       lastSyncKeyRef.current = '';
       const serverUsd = Number(r.risk?.partition_usd);

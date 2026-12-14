@@ -6,6 +6,9 @@ import inspect
 import os
 import sys
 import time
+
+# These locks test the mainnet header-driven pause on a testnet-flagged connector.
+os.environ.setdefault("TESTNET_TRUST_WEIGHT_HEADER", "1")
 from pathlib import Path
 from types import SimpleNamespace
 

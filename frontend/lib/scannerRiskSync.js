@@ -1,7 +1,11 @@
 /**
  * Keep Python tick scanner aligned with Risk desk — partition sizing + emergency halt.
  */
-import { postScannerExecControl, postScannerRiskConfig } from '../broker/binanceScannerApi';
+import {
+  fetchScannerExecStatus,
+  postScannerExecControl,
+  postScannerRiskConfig,
+} from '../broker/binanceScannerApi';
 
 /**
  * Push partition legs and execution halt state to the bridge (retries for reconnect / restart).
@@ -22,23 +26,31 @@ export async function syncScannerBridgeState(
   };
   const execEnabled = !config.emergencyStop;
 
+  // A stop set on another device stays on: this phone adopts it instead of re-arming.
+  // Resume only happens through an explicit resume tap.
+  let serverHalted = false;
+  if (execEnabled) {
+    const st = await fetchScannerExecStatus(b);
+    serverHalted = !!(st.ok && st.user_exec_halted);
+  }
+
   let lastRisk = { ok: false, error: 'no_attempt' };
   let lastExec = { ok: false, error: 'no_attempt' };
 
   for (let i = 0; i <= retries; i += 1) {
     [lastRisk, lastExec] = await Promise.all([
       postScannerRiskConfig(b, riskPayload),
-      postScannerExecControl(b, execEnabled),
+      serverHalted ? fetchScannerExecStatus(b) : postScannerExecControl(b, execEnabled),
     ]);
     if (lastRisk.ok && lastExec.ok) {
-      return { ok: true, risk: lastRisk, exec: lastExec };
+      return { ok: true, risk: lastRisk, exec: lastExec, serverHalted };
     }
     if (i < retries) {
       await new Promise((r) => setTimeout(r, delayMs * (i + 1)));
     }
   }
 
-  return { ok: false, risk: lastRisk, exec: lastExec };
+  return { ok: false, risk: lastRisk, exec: lastExec, serverHalted };
 }
 
 /**
@@ -58,4 +70,4 @@ export async function syncScannerExecHalt(baseUrl, enabled, { retries = 2, delay
   }
   return last;
 }
-
+

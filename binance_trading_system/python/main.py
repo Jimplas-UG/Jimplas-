@@ -223,11 +223,17 @@ def _on_scanner_snapshot(payload: dict | list) -> None:
     if isinstance(payload, list):
         payload = momentum_scanner.full_snapshot()
     _scanner_payload = payload
+    scanner_stream.set_snapshot(payload)
     try:
         loop = asyncio.get_running_loop()
-        loop.create_task(scanner_stream.broadcast_snapshot(payload))
     except RuntimeError:
-        pass
+        loop = None
+    if loop is not None:
+        loop.create_task(scanner_stream.broadcast_snapshot(payload))
+    elif _app_loop and _app_loop.is_running():
+        # Ticks arrive on worker threads; without this the push was dropped and every
+        # app fell back to 2 s REST polling of /api/scanner/snapshot.
+        asyncio.run_coroutine_threadsafe(scanner_stream.broadcast_snapshot(payload), _app_loop)
 
 
 def _flush_scanner_snapshot() -> None:
@@ -433,9 +439,9 @@ async def lifespan(app: FastAPI):
                 if not stored_tn:
                     log.warning("BINANCE_TESTNET=1 — ignoring persisted mainnet session; testnet only")
                 stored_tn = True
-            elif not prefer_tn and stored_tn and not force_mainnet:
-                log.warning("persisted session was testnet while BINANCE_TESTNET=0 — trying mainnet first")
-                stored_tn = False
+            # A persisted session already knows its network. Probing mainnet first with testnet
+            # keys failed every restart ("Invalid API-key"), burned startup weight and tripped the
+            # book circuit breaker (new entries paused). Use BINANCE_FORCE_MAINNET to switch.
             elif force_mainnet and stored_tn:
                 log.warning("BINANCE_FORCE_MAINNET=1 — ignoring persisted testnet session")
                 stored_tn = False
@@ -541,28 +547,35 @@ async def lifespan(app: FastAPI):
 
     async def startup_session_and_recovery() -> None:
         await restore_persisted_session()
-        try:
-            # Never inherit a stuck close_all gate across process lifetime issues —
-            # gate is in-memory, but release any accidental leftover after warm start.
-            pair_gate.force_clear_close_gates("startup")
-            snap = connector.status_snapshot(skip_ping=True, light=True)
-            if snap.get("connected"):
-                log.info("scanner ready for execution (Binance session active)")
-                _flush_scanner_snapshot()
-                pos = connector.positions()
-                orders = connector.open_orders()
-                log.info("startup recovery: %s open positions, %s open orders", len(pos), len(orders))
-                # Adopt live positions the scanner has no memory of, otherwise an open
-                # SHORT stays on status Scanning and Long 1 / SHORT_TP never run again.
-                adopted = await asyncio.to_thread(
-                    momentum_scanner.adopt_open_strategies_from_exchange
-                )
-                log.info("startup adopt: %s", adopted)
-                await asyncio.to_thread(momentum_scanner.reconcile_from_exchange)
-                pair_gate.release_stale_close_gates(lambda: connector.positions() or [])
-                _flush_scanner_snapshot()
-        except Exception as e:
-            log.warning("scanner exec restore on startup skipped: %s", e)
+        # A restart lands in a weight pause often (startup reads are heavy). Wait it out and
+        # retry instead of skipping recovery until the next periodic reconcile.
+        for attempt in range(3):
+            try:
+                # Never inherit a stuck close_all gate across process lifetime issues —
+                # gate is in-memory, but release any accidental leftover after warm start.
+                pair_gate.force_clear_close_gates("startup")
+                snap = connector.status_snapshot(skip_ping=True, light=True)
+                if snap.get("connected"):
+                    log.info("scanner ready for execution (Binance session active)")
+                    _flush_scanner_snapshot()
+                    pos = connector.positions()
+                    orders = connector.open_orders()
+                    log.info("startup recovery: %s open positions, %s open orders", len(pos), len(orders))
+                    # Adopt live positions the scanner has no memory of, otherwise an open
+                    # SHORT stays on status Scanning and Long 1 / SHORT_TP never run again.
+                    adopted = await asyncio.to_thread(
+                        momentum_scanner.adopt_open_strategies_from_exchange
+                    )
+                    log.info("startup adopt: %s", adopted)
+                    await asyncio.to_thread(momentum_scanner.reconcile_from_exchange)
+                    pair_gate.release_stale_close_gates(lambda: connector.positions() or [])
+                    _flush_scanner_snapshot()
+            except Exception as e:
+                wait = max(1.0, connector._weight_pause_left() + 1.0)
+                log.warning("startup recovery attempt %s deferred %.0fs: %s", attempt + 1, wait, e)
+                await asyncio.sleep(min(wait, 90.0))
+                continue
+            break
 
     asyncio.create_task(startup_session_and_recovery())
     log.info("Binance tick WebSocket stream started")
@@ -1938,6 +1951,18 @@ def api_order_status(order_id: int, symbol: str = _DEFAULT_SYMBOL):
         return {"ok": True, "order": row}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.get("/api/income-summary")
+def api_income_summary(since_ms: int):
+    """Binance income since since_ms by type (realized, commission, funding, transfers) —
+    the reconciler checks wallet change == this total."""
+    if connector.cfg.paper or not connector.cfg.api_key:
+        return {"ok": False, "error": "not_connected"}
+    try:
+        return connector.income_summary(int(since_ms))
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:200]}
 
 
 @app.get("/api/open-orders")

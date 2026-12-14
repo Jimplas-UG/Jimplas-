@@ -139,7 +139,41 @@ def test_calendar_cached_until_a_close() -> None:
     assert c._calendar_dirty is True  # a close forces the next read to rebuild
 
 
+def test_wallet_follows_account_update_stream() -> None:
+    c = BinanceConnector(BinanceConfig())
+    c.cfg.api_key = "k"
+    c._last_good_account = {"balance": 4941.97, "equity": 4941.97, "profit": 0.0, "margin_free": 4941.97}
+    c._user_stream_live = True
+    c.note_account_update({"m": "ORDER", "B": [{"a": "USDT", "wb": "4952.75322160", "cw": "4952.75", "bc": "0"}]})
+    a = c._sticky_account(warning="weight")
+    assert a["balance"] == 4952.7532216 and abs(a["margin_free"] - 4952.7532216) < 1e-9
+    assert "stale" not in a and "warning" not in a  # stream live: pushed balance is current
+    c._user_stream_live = False
+    assert c._sticky_account(warning="weight")["stale"] is True
+    c.note_account_update({"m": "FUNDING_FEE", "B": [{"a": "BNB", "wb": "1"}]})  # other asset ignored
+    assert c._last_good_account["balance"] == 4952.7532216
+
+
+def test_testnet_header_weight_does_not_pause() -> None:
+    import os
+    from binance_connector import BinanceConnector, BinanceConfig
+
+    os.environ.pop("TESTNET_TRUST_WEIGHT_HEADER", None)
+    c = BinanceConnector(BinanceConfig(paper=False, testnet=True, api_key="k", api_secret="s"))
+    c._note_rest_success("1900", signed=True, path="/fapi/v1/time")
+    c._raise_if_weight_cooling(True, method="GET", path="/fapi/v1/openAlgoOrders", params={"symbol": "XUSDT"})
+    assert c._weight_pause_left() == 0.0, "testnet soft header must not pause"
+    c._note_rest_success("2300", signed=True)
+    assert c._weight_pause_left() > 0.0, "testnet hard header still pauses"
+    m = BinanceConnector(BinanceConfig(paper=False, testnet=False, api_key="k", api_secret="s"))
+    m._note_rest_success("1900", signed=True)
+    assert m._weight_pause_left() > 0.0, "mainnet soft header still pauses"
+    print("OK testnet header weight only pauses at hard limit; mainnet unchanged")
+
+
 if __name__ == "__main__":
+    test_testnet_header_weight_does_not_pause()
+    test_wallet_follows_account_update_stream()
     test_calendar_cached_until_a_close()
     test_tp_goes_to_algo_service()
     test_multi_fill_close_keeps_every_fill()

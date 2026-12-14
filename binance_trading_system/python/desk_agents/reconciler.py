@@ -6,7 +6,7 @@ Checks (each ok / warn / critical, time-based ones only after a grace period):
   TP_ORDER      every open leg has a resting take-profit order on Binance
   BOOK_MATCH    the scanner's active symbol == the exchange's open positions
   HISTORY       today's fills (net of fees) == the calendar's day
-  BALANCE       wallet change since baseline == realized net since baseline (funding not counted)
+  BALANCE       wallet == baseline + every Binance income row since (realized, fees, funding, transfers)
   EXEC_GATE     SCANNER_EXEC=1 but entries blocked for an unexplained reason
 Also refreshes the trade ledger used by the guardian and the auditor.
 """
@@ -158,19 +158,40 @@ def run() -> int:
 
     acct = status.get("account") or {}
     bal = acct.get("balance")
-    cal_total = float(cal.get("total_pnl") or 0)
     base = st.get("balance_base")
-    if bal is not None and not cal.get("stale"):
-        if not base or base.get("mode") != mode:
-            st["balance_base"] = base = {"mode": mode, "balance": float(bal), "cal_total": cal_total, "ts": C.now_iso()}
-        expected = base["balance"] + (cal_total - base["cal_total"])
-        diff = round(float(bal) - expected, 2)
-        tol = C.env_float("RECON_BALANCE_TOL_USD", 1.0)
-        if abs(diff) > tol:
-            add("BALANCE", "warn",
-                f"wallet {float(bal):.2f} vs expected {expected:.2f} (diff {diff:+.2f}; funding/transfers not in P&L)", "warn")
+    if bal is None:
+        pass
+    elif acct.get("stale"):
+        # The bridge says its balance is not current — that is not a mismatch, but it must not last.
+        if _grace(st, "BALANCE_STALE", True, 600):
+            add("BALANCE", "warn", f"bridge balance stale for 10+ min ({acct.get('warning') or 'no stream'})", "warn")
         else:
-            add("BALANCE", "ok", f"wallet {float(bal):.2f} matches P&L since {base['ts']} (diff {diff:+.2f})")
+            add("BALANCE", "ok", "balance momentarily stale — re-checking")
+    else:
+        _grace(st, "BALANCE_STALE", False, 0)
+        if not base or base.get("mode") != mode or not base.get("ts_ms"):
+            st["balance_base"] = base = {"mode": mode, "balance": float(bal), "ts_ms": int(time.time() * 1000),
+                                         "ts": C.now_iso()}
+        try:
+            inc = C.bridge_get("/api/income-summary", {"since_ms": base["ts_ms"]}, timeout=60)
+        except C.BridgeError as e:
+            inc = {"ok": False, "error": str(e)}
+        if not inc.get("ok"):
+            add("BALANCE", "ok", f"income ledger unavailable ({inc.get('error')}) — re-checking")
+        else:
+            expected = float(base["balance"]) + float(inc.get("total") or 0)
+            diff = round(float(bal) - expected, 2)
+            tol = C.env_float("RECON_BALANCE_TOL_USD", 0.05)
+            parts = ", ".join(f"{k} {v:+.2f}" for k, v in sorted((inc.get("by_type") or {}).items()))
+            if abs(diff) > tol and _grace(st, "BALANCE", True, 600):
+                add("BALANCE", "critical",
+                    f"wallet {float(bal):.2f} vs Binance ledger {expected:.2f} (diff {diff:+.2f}) since {base['ts']} [{parts}]",
+                    "critical")
+            elif abs(diff) > tol:
+                add("BALANCE", "ok", f"wallet {float(bal):.2f} vs ledger {expected:.2f} settling ({diff:+.2f})")
+            else:
+                _grace(st, "BALANCE", False, 0)
+                add("BALANCE", "ok", f"wallet {float(bal):.2f} = Binance ledger since {base['ts']} [{parts or 'no income'}]")
 
     armed = os.environ.get("SCANNER_EXEC", "0").strip() == "1"
     block = str(sc.get("exec_block") or "")
