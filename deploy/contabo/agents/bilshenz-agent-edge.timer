@@ -1,0 +1,10 @@
+[Unit]
+Description=Bilshenz edge auditor (daily 00:20 UTC)
+
+[Timer]
+OnCalendar=*-*-* 00:20:00 UTC
+Persistent=true
+Unit=bilshenz-agent@edge_auditor.service
+
+[Install]
+WantedBy=timers.target

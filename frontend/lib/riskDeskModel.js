@@ -1,3 +1,4 @@
+import { groupDealsByOrder } from './dealRows';
 import { filterBinanceDealsByRange, brokerDealsTotalPnl } from './journalHistMap';
 import { PARTITION_PRESETS_USD } from './riskDeskDefaults';
 
@@ -84,7 +85,8 @@ export function computeRiskDeskMetrics({
   const activeLeverage = Number(brokerAccount?.leverage) || config.defaultLeverage;
   const liquidationBuffer = computeLiquidationBuffer(positions, markPrice);
 
-  const closed = (brokerDeals ?? []).filter((d) => Number(d.profit) !== 0);
+  // Per order, not per fill: one stop-loss close that swept 5 levels is one losing trade.
+  const closed = groupDealsByOrder(brokerDeals ?? []).filter((d) => Number(d.profit) !== 0);
   const wins = closed.filter((d) => Number(d.profit) > 0);
   const losses = closed.filter((d) => Number(d.profit) < 0);
   const winRatePct = closed.length ? (wins.length / closed.length) * 100 : null;

@@ -352,6 +352,25 @@ class ExecutionEngine:
                 return self._account_cache[0]
             return None
 
+    def _position_confirmed(self, sym: str) -> bool:
+        """True when the exchange shows the leg we just filled. The cached book lags a fill,
+        so the TP used to be skipped as "already_flat" right after every entry."""
+        conn = self._connector
+        for i in range(3):
+            try:
+                try:
+                    if conn.has_open_position(sym, fresh=True):
+                        return True
+                except TypeError:
+                    if conn.has_open_position(sym):
+                        return True
+            except Exception:
+                return True  # unknown book: placing a reduce-side TP is the safer default
+            if self._close_pending_check and self._close_pending_check(sym):
+                return False
+            time.sleep(0.4 * (i + 1))
+        return False
+
     def _resolve_unknown(self, sym: str, client_id: str, reference_price: float) -> dict[str, Any] | None:
         """Ask the exchange what became of an order whose reply was lost.
 
@@ -696,11 +715,13 @@ class ExecutionEngine:
                         latency_ms=latency,
                     )
                     log.info(
-                        "EXEC_OK coin=%s side=%s qty=%s fill=%s order_id=%s latency_ms=%s signal_to_ack_ms=%s retries=%s manual=%s",
+                        "EXEC_OK coin=%s side=%s qty=%s fill=%s ref=%s leg=%s order_id=%s latency_ms=%s signal_to_ack_ms=%s retries=%s manual=%s",
                         sym,
                         side,
                         order_resp.get("quantity"),
                         fill,
+                        signal.reference_price,
+                        signal.leg,
                         order_id,
                         latency,
                         signal_to_ack,
@@ -713,12 +734,9 @@ class ExecutionEngine:
                         if self._close_pending_check and self._close_pending_check(sym):
                             log.info("EXEC_TP_SKIP coin=%s close_pending", sym)
                             return
-                        try:
-                            if hasattr(self._connector, "has_open_position") and not self._connector.has_open_position(sym):
-                                log.info("EXEC_TP_SKIP coin=%s already_flat", sym)
-                                return
-                        except Exception:
-                            pass
+                        if hasattr(self._connector, "has_open_position") and not self._position_confirmed(sym):
+                            log.info("EXEC_TP_SKIP coin=%s already_flat", sym)
+                            return
                         if signal.tp is not None:
                             try:
                                 tp_price = float(signal.tp)
@@ -744,6 +762,12 @@ class ExecutionEngine:
                                 )
                                 if tp_resp.get("ok"):
                                     result.tp_order_id = tp_resp.get("order_id")
+                                    log.info(
+                                        "EXEC_TP_OK coin=%s tp=%s order=%s",
+                                        sym,
+                                        tp_price,
+                                        tp_resp.get("order_id"),
+                                    )
                                     self._emit(
                                         signal,
                                         "tp_placed",

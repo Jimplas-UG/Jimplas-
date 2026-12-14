@@ -1,0 +1,12 @@
+[Unit]
+Description=Bilshenz desk agent %i
+After=bilshenz-binance-api.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/bilshenz/binance_trading_system/python
+EnvironmentFile=/etc/bilshenz.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/bilshenz/binance_trading_system/python/.venv/bin/python -m desk_agents.%i run
+TimeoutStartSec=600
+Nice=5

@@ -1,0 +1,18 @@
+[Unit]
+Description=BILSHENZ desk Telegram bot (operator commands + daily brief)
+After=network-online.target bilshenz-binance-api.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/bilshenz.env
+WorkingDirectory=/opt/bilshenz/binance_trading_system/python
+ExecStart=/opt/bilshenz/binance_trading_system/python/.venv/bin/python -m desk_agents.telegram_bot run
+Restart=always
+RestartSec=10
+# exit 3 = token/chat not configured or token revoked: do not spin
+RestartPreventExitStatus=3
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Bilshenz execution quality (hourly)
+
+[Timer]
+OnCalendar=*-*-* *:07:00
+Persistent=true
+Unit=bilshenz-agent@execution_quality.service
+
+[Install]
+WantedBy=timers.target

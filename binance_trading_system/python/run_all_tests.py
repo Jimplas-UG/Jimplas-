@@ -20,6 +20,8 @@ TESTS = [
     "test_leverage_policy.py",
     "test_deal_pnl.py",
     "test_calendar_pnl.py",
+    "test_history_stream.py",
+    "test_desk_agents.py",
     "test_trade_history.py",
     "test_history_cache.py",
     "test_permanent_leak_locks.py",

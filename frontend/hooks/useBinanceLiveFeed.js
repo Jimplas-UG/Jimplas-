@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { dealFillKey } from '../lib/dealRows';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildBundleFromM30Bars } from '../lib/marketBundle';
 import { DEFAULT_CHART_SYMBOL, sanitizeFuturesSymbol } from '../lib/futuresSymbol';
@@ -35,8 +36,9 @@ const BROKER_DEALS_MAX = 200;
 /** After CLOSE_OK, ignore sticky ghosts for this symbol while REST cools. */
 const CLOSE_TOMBSTONE_MS = 45000;
 
+// Per-fill key — order id collapsed multi-fill closes to one piece (see lib/dealRows.js).
 function dealRowKey(d) {
-  return String(d?.order_id ?? d?.orderId ?? d?.ticket ?? d?.order ?? '');
+  return dealFillKey(d);
 }
 
 /** Merge poll results with last-known rows — never drop seeded close fills on partial /api/logs. */

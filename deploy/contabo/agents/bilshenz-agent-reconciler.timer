@@ -1,0 +1,11 @@
+[Unit]
+Description=Bilshenz reconciler (every 5 minutes)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Unit=bilshenz-agent@reconciler.service
+
+[Install]
+WantedBy=timers.target

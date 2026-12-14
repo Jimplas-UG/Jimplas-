@@ -1,3 +1,4 @@
+import { groupDealsByOrder } from './dealRows';
 /** Trade calendar aggregation — week / month / year views from daily PnL rows. */
 
 import { displayDealPnl } from './dealPnl';
@@ -157,7 +158,7 @@ export function sumRangePnl(days, startKey, endKey) {
 
 export function aggregateDealsToDays(deals) {
   const byDay = new Map();
-  for (const d of deals ?? []) {
+  for (const d of groupDealsByOrder(deals ?? [])) {
     const ts = Number(d.time ?? 0);
     const shown = displayDealPnl(d);
     if (!ts || Math.abs(shown) < 1e-12) continue;

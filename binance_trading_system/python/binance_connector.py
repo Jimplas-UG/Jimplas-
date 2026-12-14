@@ -27,6 +27,8 @@ from typing import Any
 log = logging.getLogger("binance_connector")
 
 MAINNET = "https://fapi.binance.com"
+# Reopen the persistent order socket after this many idle seconds (server closes stale ones).
+HTTP_KEEPALIVE_IDLE_S = float(os.environ.get("BINANCE_HTTP_KEEPALIVE_IDLE_S", "15"))
 TESTNET = "https://testnet.binancefuture.com"
 CLIENT_ID_PREFIX = "BSV32"
 DEFAULT_MAGIC = 77002002
@@ -232,6 +234,42 @@ def close_leg_sides(magic: int) -> tuple[str, str] | None:
         return "SELL", "LONG"
     return None
 
+
+
+def _is_placeholder_deal(d: dict[str, Any]) -> bool:
+    """remember_close_deals summary row (ticket = order id / "close-…"), not a real exchange fill."""
+    t = str(d.get("ticket") or "")
+    o = str(d.get("order_id") or "")
+    return (not t) or t.startswith("close-") or (bool(o) and t == o)
+
+
+def merge_deal_rows(*lists: list[dict[str, Any]] | None, cap: int = 200) -> list[dict[str, Any]]:
+    """Union of history rows, newest first, earlier lists win.
+
+    Real fills are unique by trade id, so one order's several fills all stay (a 5-fill
+    stop-loss close used to collapse to its smallest piece). A placeholder close row is
+    kept only until a real fill of the same order is present.
+    """
+    rows = [d for lst in lists for d in (lst or []) if isinstance(d, dict)]
+    real_orders = {
+        str(d.get("order_id") or "") for d in rows if d.get("order_id") and not _is_placeholder_deal(d)
+    }
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for d in rows:
+        if _is_placeholder_deal(d):
+            oid = str(d.get("order_id") or "")
+            if oid and oid in real_orders:
+                continue
+            key = "o:" + (oid or str(d.get("ticket") or ""))
+        else:
+            key = "t:" + str(d.get("ticket"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+    out.sort(key=lambda d: int(d.get("time") or 0), reverse=True)
+    return out[:cap]
 
 class BinanceConnector:
     """Signed REST client for Binance USD-M Futures."""
@@ -748,6 +786,12 @@ class BinanceConnector:
         """Signed/unsigned REST via persistent HTTPS connection (order hot path)."""
         params = dict(params or {})
         host = self._http_host_name()
+        # Binance drops idle keep-alive sockets server-side. Reusing one made the next order die
+        # with "Remote end closed connection without response" (outcome unknown → entry lost,
+        # exit delayed). Open a fresh socket when this one sat idle.
+        idle_s = time.time() - float(getattr(self, "_http_last_used", 0.0) or 0.0)
+        if self._http_conn is not None and idle_s > HTTP_KEEPALIVE_IDLE_S:
+            self._close_http()
         if self._http_conn is None or self._http_host != host:
             self._close_http()
             ctx = ssl.create_default_context()
@@ -784,6 +828,7 @@ class BinanceConnector:
             self._http_conn.request(method, req_path, headers=headers)
             resp = self._http_conn.getresponse()
             body = resp.read().decode("utf-8", errors="replace")
+            self._http_last_used = time.time()
             if resp.status >= 400:
                 try:
                     detail = json.loads(body)
@@ -1054,18 +1099,7 @@ class BinanceConnector:
             )
         if not rows:
             return
-        merged = rows + list(self._last_good_deals)
-        # Dedupe by order_id/ticket
-        seen: set[str] = set()
-        out: list[dict[str, Any]] = []
-        for d in merged:
-            key = str(d.get("order_id") or d.get("ticket") or "")
-            if key and key in seen:
-                continue
-            if key:
-                seen.add(key)
-            out.append(d)
-        self._last_good_deals = out[:200]
+        self._last_good_deals = merge_deal_rows(rows, self._last_good_deals)
         self._last_good_deals_ts = time.time()
         self._persist_history_cache()
 
@@ -1094,17 +1128,7 @@ class BinanceConnector:
             self._last_good_calendar_ts = time.time()
         deals = cached.get("deals")
         if isinstance(deals, list) and deals:
-            seen: set[str] = set()
-            merged: list[dict[str, Any]] = []
-            for row in list(deals) + list(self._last_good_deals):
-                key = str(row.get("order_id") or row.get("ticket") or "")
-                if key and key in seen:
-                    continue
-                if key:
-                    seen.add(key)
-                merged.append(row)
-            merged.sort(key=lambda d: int(d.get("time") or 0), reverse=True)
-            self._last_good_deals = merged[:200]
+            self._last_good_deals = merge_deal_rows(deals, self._last_good_deals)
             self._last_good_deals_ts = time.time()
         for s in cached.get("deal_symbols") or []:
             u = str(s or "").upper()
@@ -1123,7 +1147,7 @@ class BinanceConnector:
         except Exception as e:
             log.debug("persist history cache: %s", e)
 
-    def _fetch_realized_income_rows(self, since_ms: int = 0) -> list[dict[str, Any]]:
+    def _fetch_realized_income_rows(self, since_ms: int = 0, income_type: str = "REALIZED_PNL") -> list[dict[str, Any]]:
         """Paginate REALIZED_PNL income — calendar must not miss days beyond 1000 legs."""
         # One history read waits out the weight minute instead of returning yesterday's
         # day buckets. A 418 ban is still not poked.
@@ -1135,7 +1159,7 @@ class BinanceConnector:
         rows: list[dict[str, Any]] = []
         cursor = max(0, int(since_ms or 0))
         for _ in range(32):
-            params: dict[str, Any] = {"incomeType": "REALIZED_PNL", "limit": 1000}
+            params: dict[str, Any] = {"incomeType": income_type, "limit": 1000}
             if cursor > 0:
                 params["startTime"] = cursor
             batch = self._request(
@@ -1225,7 +1249,7 @@ class BinanceConnector:
 
             return paper_store.recent_deals(limit)
         if not self.cfg.api_key:
-            return list(self._last_good_deals[: max(1, min(200, int(limit)))])
+            return self._sticky_deals(max(1, min(200, int(limit))), symbol)
         lim = max(1, min(200, int(limit)))
         cache_key = f"{(symbol or '').upper()}|{lim}"
         cached = getattr(self, "_recent_deals_cache", None) or {}
@@ -1239,9 +1263,9 @@ class BinanceConnector:
         cool_left = self.rest_cooling_left()
         weight_left = self._weight_pause_left()
         if (cool_left > 0.25 or weight_left > 0.05) and self._last_good_deals:
-            return list(self._last_good_deals[:lim])
+            return self._sticky_deals(lim, symbol)
         if float(getattr(self, "_used_weight_1m", 0.0) or 0.0) >= 1500.0 and self._last_good_deals:
-            return list(self._last_good_deals[:lim])
+            return self._sticky_deals(lim, symbol)
         # After restart during cool, sticky is empty — allow one bypass so history list repopulates.
         bypass_cool = cool_left > 0.25 and not self._last_good_deals
         symbols = self._deal_symbols_for_logs(symbol)
@@ -1284,19 +1308,14 @@ class BinanceConnector:
         deals = normalize_user_trades(deals)
         deals = [d for d in deals if include_trade_time(d.get("time"))]
         # Permanent union with sticky — never drop prior history on partial polls.
-        if self._last_good_deals:
-            seen = {str(d.get("order_id") or d.get("ticket") or "") for d in deals}
-            for sticky in self._last_good_deals:
-                key = str(sticky.get("order_id") or sticky.get("ticket") or "")
-                if key and key in seen:
-                    continue
-                deals.append(sticky)
-                if key:
-                    seen.add(key)
-        deals.sort(key=lambda d: int(d.get("time") or 0), reverse=True)
+        # Permanent union, per fill (see merge_deal_rows). Fresh REST rows win.
+        deals = merge_deal_rows(deals, self._last_good_deals, cap=10_000)
         # Keep a deep sticky buffer (beyond UI limit) so older fills are not discarded.
         sticky_cap = max(lim, 200)
         deals_for_sticky = deals[:sticky_cap]
+        if symbol:
+            su = symbol.upper()
+            deals = [d for d in deals if str(d.get("symbol") or "").upper() == su]
         deals = deals[:lim]
         if deals_for_sticky:
             self._note_deal_symbols({str(d.get("symbol") or "").upper() for d in deals_for_sticky})
@@ -1306,7 +1325,7 @@ class BinanceConnector:
             self._persist_history_cache()
             return deals
         # Never clear previous history — empty fetch keeps sticky forever.
-        sticky = list(self._last_good_deals[:lim])
+        sticky = self._sticky_deals(lim, symbol)
         if sticky:
             self._recent_deals_cache = {"key": cache_key, "ts": time.time(), "deals": sticky}
         return sticky
@@ -1482,7 +1501,12 @@ class BinanceConnector:
                 "latency_ms": latency_ms,
             }
         partial = bool(status and executed is not None and 0 < executed < qty - 1e-12)
-        fill = float(entry_resp.get("avgPrice") or 0) or price
+        fill = float(entry_resp.get("avgPrice") or 0)
+        if fill <= 0:
+            # Testnet (and busy mainnet) can answer RESULT with avgPrice 0. Booking the signal
+            # tick instead put TP maths and the desk's entry off the real fill (0.04123 vs 0.04100).
+            fill = self._order_avg_price(sym, entry_resp.get("orderId"))
+        fill = fill or price
         return {
             "ok": True,
             "symbol": sym,
@@ -1494,6 +1518,28 @@ class BinanceConnector:
             "latency_ms": latency_ms,
             "retryable": False,
         }
+
+    def _order_avg_price(self, symbol: str, order_id: Any, tries: int = 3) -> float:
+        """Average fill price of a just-placed order (0.0 when Binance has none yet)."""
+        if not order_id:
+            return 0.0
+        for i in range(max(1, tries)):
+            try:
+                o = self._request_keepalive(
+                    "GET",
+                    "/fapi/v1/order",
+                    {"symbol": symbol.upper(), "orderId": order_id},
+                    signed=True,
+                    timeout=5.0,
+                    bypass_rest_cool=True,
+                )
+                px = float((o or {}).get("avgPrice") or 0)
+                if px > 0:
+                    return px
+            except Exception as e:
+                log.debug("order avgPrice %s #%s: %s", symbol, order_id, e)
+            time.sleep(0.15 * (i + 1))
+        return 0.0
 
     def place_tp_market(
         self,
@@ -1969,10 +2015,15 @@ class BinanceConnector:
         usdt = next((r for r in rows if str(r.get("asset") or "").upper() == "USDT"), None) or {}
         total = float(usdt.get("balance") or usdt.get("crossWalletBalance") or 0)
         avail = float(usdt.get("availableBalance") or total)
-        # Balance endpoint has no UPNL — keep last sticky profit only while a book is open.
+        # Balance endpoint has no UPNL. Sum the open legs' unrealized profit from the last
+        # position read (no extra REST); the old sticky account profit stayed 0 on testnet.
         sticky_profit = 0.0
         if self._sticky_positions():
-            sticky_profit = float((self._last_good_account or {}).get("profit") or 0.0)
+            try:
+                legs = self.cached_positions() or []
+                sticky_profit = sum(float(p.get("profit") or 0) for p in legs)
+            except Exception:
+                sticky_profit = float((self._last_good_account or {}).get("profit") or 0.0)
         free = self._spendable_margin(total, avail, sticky_profit, avail)
         acct = {
             "login": self.cfg.api_key[:8] + "…",
@@ -2236,7 +2287,9 @@ class BinanceConnector:
                     "price_open": float(p.get("entryPrice", 0) or 0),
                     "sl": 0.0,
                     "tp": 0.0,
-                    "profit": float(p.get("unRealizedProfit", 0) or 0),
+                    # positionRisk says unRealizedProfit; /fapi/v2/account positions[] says
+                    # unrealizedProfit — reading only one showed 0 floating on the account path.
+                    "profit": float(p.get("unRealizedProfit", p.get("unrealizedProfit", 0)) or 0),
                     "magic": DEFAULT_MAGIC,
                     "liquidationPrice": float(p.get("liquidationPrice", 0) or 0),
                     "leverage": policy_lev,
@@ -2907,7 +2960,10 @@ class BinanceConnector:
             self.apply_symbol_positions_snapshot(symbol, out)
         return out
 
-    def has_open_position(self, symbol: str | None = None) -> bool:
+    def has_open_position(self, symbol: str | None = None, *, fresh: bool = False) -> bool:
+        if fresh and symbol:
+            # Symbol-scoped read (weight 5): the cached book lags a fill by a moment.
+            return len(self.positions(symbol, force=True, bypass_rest_cool=True)) > 0
         return len(self.positions(symbol)) > 0
 
     def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
@@ -2968,6 +3024,10 @@ class BinanceConnector:
 
     def note_user_fill(self, order: dict[str, Any]) -> None:
         """Remember a private-stream fill so a close ack with no executedQty is not a failure."""
+        try:
+            self._record_stream_trade(order)
+        except Exception as e:
+            log.debug("stream trade -> history: %s", e)
         status = str(order.get("X") or "").upper()
         if status not in ("FILLED", "PARTIALLY_FILLED"):
             return
@@ -2996,6 +3056,62 @@ class BinanceConnector:
             oldest = sorted(book.items(), key=lambda kv: float(kv[1].get("ts") or 0))[:50]
             for key, _row in oldest:
                 book.pop(key, None)
+
+    def _record_stream_trade(self, o: dict[str, Any]) -> None:
+        """Put each private-stream TRADE into the history list at once.
+
+        History otherwise came only from /userTrades polls, which are skipped while the weight
+        minute is paused — new fills (e.g. a fresh entry) stayed missing from the desk.
+        """
+        if str(o.get("x") or "").upper() != "TRADE":
+            return
+        qty = float(o.get("l") or 0)
+        px = float(o.get("L") or 0)
+        if qty <= 0 or px <= 0:
+            return
+        side = str(o.get("S") or "").upper()
+        ps = str(o.get("ps") or "").upper()
+        rp = float(o.get("rp") or 0)
+        if ps == "SHORT":
+            is_close = side == "BUY"
+        elif ps == "LONG":
+            is_close = side == "SELL"
+        else:
+            is_close = abs(rp) > 1e-12
+        row = {
+            "ticket": o.get("t"),
+            "order_id": o.get("i"),
+            "symbol": str(o.get("s") or "").upper(),
+            "type": side,
+            "volume": qty,
+            "price": px,
+            "quote_qty": qty * px,
+            "profit": rp,
+            "realized_pnl": rp,
+            "commission": float(o.get("n") or 0) if str(o.get("N") or "USDT").upper() == "USDT" else 0.0,
+            "position_side": ps,
+            "time": int(o.get("T") or time.time() * 1000),
+            "is_close": is_close,
+            "source": "stream",
+        }
+        tid = str(row["ticket"] or "")
+        if tid and any(str(d.get("ticket") or "") == tid for d in (self._last_good_deals or [])):
+            return
+        self._last_good_deals = merge_deal_rows([row], self._last_good_deals)
+        self._last_good_deals_ts = time.time()
+        self._note_deal_symbols([row["symbol"]])
+        self._recent_deals_cache = {}
+        try:
+            self._persist_history_cache()
+        except Exception:
+            pass
+
+    def _sticky_deals(self, lim: int, symbol: str | None = None) -> list[dict[str, Any]]:
+        rows = list(self._last_good_deals or [])
+        if symbol:
+            su = symbol.upper()
+            rows = [d for d in rows if str(d.get("symbol") or "").upper() == su]
+        return rows[: max(1, int(lim))]
 
     def _user_fill_qty(self, client_order_id: str, *, max_age_s: float = 120.0) -> float:
         book = getattr(self, "_user_fills", None) or {}
@@ -3865,7 +3981,14 @@ class BinanceConnector:
                 since_ms = 0
             # UI calendar — paginated income; always bypass REST cool (never serve stale while trading).
             income = self._fetch_realized_income_rows(since_ms)
-            by_day = aggregate_income_days(income or [], include_trade_time=include_trade_time)
+            try:
+                fees = self._fetch_realized_income_rows(since_ms, "COMMISSION")
+            except Exception as e:
+                log.warning("trade_pnl_calendar commission: %s", e)
+                fees = None
+            by_day = aggregate_income_days(
+                income or [], include_trade_time=include_trade_time, commission_rows=fees
+            )
             income_ok = True
         except Exception as e:
             log.warning("trade_pnl_calendar income: %s", e)

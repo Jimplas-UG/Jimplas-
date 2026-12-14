@@ -4,28 +4,7 @@ import { useBilshenzTheme } from '../contexts/ThemeContext';
 import { fetchBinanceDeals } from '../broker/binanceFuturesApi';
 import { displayDealPnl, isCloseDeal } from '../lib/dealPnl';
 import { formatFuturesPrice } from '../lib/futuresPrice';
-
-function dealRowKey(d) {
-  return String(d?.order_id ?? d?.orderId ?? d?.ticket ?? d?.order ?? '');
-}
-
-function mergeDealRows(prev, incoming, maxLen = 200) {
-  const out = [];
-  const seen = new Set();
-  const push = (row) => {
-    if (!row || typeof row !== 'object') return;
-    const key = dealRowKey(row);
-    if (key) {
-      if (seen.has(key)) return;
-      seen.add(key);
-    }
-    out.push(row);
-  };
-  for (const row of incoming || []) push(row);
-  for (const row of prev || []) push(row);
-  out.sort((a, b) => (Number(b.time) || 0) - (Number(a.time) || 0));
-  return out.slice(0, maxLen);
-}
+import { dealLeg, groupDealsByOrder, mergeDealRows } from '../lib/dealRows';
 
 const FILTERS = [
   { id: 'all', label: 'All' },
@@ -55,12 +34,7 @@ function fmtTime(ms) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
 }
 
-function sideOf(deal) {
-  const s = String(deal?.positionSide || deal?.side || deal?.type || '').toUpperCase();
-  if (s.includes('SHORT') || s === 'SELL') return 'SHORT';
-  if (s.includes('LONG') || s === 'BUY') return 'LONG';
-  return s || '—';
-}
+const sideOf = dealLeg;
 
 function startOfUtcDay() {
   const d = new Date();
@@ -104,16 +78,12 @@ export default function TradeHistoryPanel({
 
   const rows = useMemo(() => {
     const day0 = startOfUtcDay();
-    let list = Array.isArray(allDeals) ? [...allDeals] : [];
-    list.sort((a, b) => (b.time ?? 0) - (a.time ?? 0));
+    // One card per order (a close that swept 5 book levels is one trade, PnL summed).
+    let list = groupDealsByOrder(Array.isArray(allDeals) ? allDeals : []);
     list = list.filter((d) => {
       const pnl = displayDealPnl(d);
       const side = sideOf(d);
-      const closed =
-        d?.is_close === true ||
-        isCloseDeal(d) ||
-        d?.realized_pnl != null ||
-        d?.profit != null;
+      const closed = d?.is_close != null ? d.is_close === true : isCloseDeal(d);
       if (filter === 'closed') return closed;
       if (filter === 'long') return side === 'LONG';
       if (filter === 'short') return side === 'SHORT';
@@ -129,7 +99,7 @@ export default function TradeHistoryPanel({
     <View style={[st.wrap, { borderColor: C.border, backgroundColor: C.panel }]}>
       <Text style={[st.title, { color: C.text }]}>Trade history</Text>
       <Text style={[st.sub, { color: C.dim }]}>
-        Exchange fills · realized PnL from Binance · newest first
+        Binance orders · realized PnL (fees shown separately) · newest first
       </Text>
       <View style={st.filters}>
         {FILTERS.map((f) => {
@@ -166,13 +136,14 @@ export default function TradeHistoryPanel({
               </View>
               <Text style={[st.meta, { color: C.dim }]}>{fmtTime(d.time)}</Text>
               <View style={st.grid}>
-                <Meta label="Price" value={fmtPx(px)} C={C} />
+                <Meta label={d.fills > 1 ? 'Avg price' : 'Price'} value={fmtPx(px)} C={C} />
                 <Meta label="Qty" value={qty != null ? String(qty) : '—'} C={C} />
                 <Meta label="Fee" value={fee != null ? fmtUsd(-Math.abs(Number(fee))) : '—'} C={C} />
                 <Meta label="Order" value={orderId != null ? String(orderId) : '—'} C={C} />
               </View>
               <Text style={[st.status, { color: C.dim2 }]}>
-                {isCloseDeal(d) ? 'CLOSE FILL' : 'FILL'} · exchange-reconciled
+                {(d?.is_close != null ? d.is_close === true : isCloseDeal(d)) ? 'CLOSE' : 'OPEN'}
+                {d.fills > 1 ? ` · ${d.fills} fills` : ''} · exchange-reconciled
               </Text>
             </View>
           );

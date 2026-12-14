@@ -73,6 +73,7 @@ RECONCILE_IDLE_MS = max(60_000, int(os.environ.get("SCANNER_RECONCILE_IDLE_MS", 
 # Do not short after the move is largely over (chasing a dump from peak).
 MAX_RETRACE_ENTRY_PCT = float(os.environ.get("SCANNER_MAX_RETRACE_ENTRY_PCT", "12.0"))
 SHORT_TP_PCT = float(os.environ.get("SCANNER_SHORT_TP_PCT", "2.5"))
+TP_RESTORE_RETRY_S = float(os.environ.get("SCANNER_TP_RESTORE_RETRY_S", "300"))
 # Recovery longs off by default. SCANNER_RECOVERY_HEDGES=1 restores Long 1 / Long 2.
 RECOVERY_HEDGES_ENABLED = os.environ.get("SCANNER_RECOVERY_HEDGES", "0").strip().lower() in ("1", "true", "yes", "on")
 # Adverse move for recovery longs — price rising ABOVE the primary short entry.
@@ -152,6 +153,34 @@ def _default_risk_path() -> str:
 
 
 RISK_CONFIG_PATH = _default_risk_path()
+
+# Risk guardian (desk_agents/risk_guardian.py) writes this file. While halted, no NEW entries;
+# exits always run. Only the operator clears it (risk-guardian resume) — the app cannot.
+RISK_GUARD_PATH = os.environ.get("RISK_GUARD_FILE") or os.path.join(
+    os.path.dirname(RISK_CONFIG_PATH) or ".", "risk-guard.json"
+)
+_risk_guard_cache: list[Any] = [0.0, {}]
+
+
+def risk_guard_state() -> dict[str, Any]:
+    """Guardian halt + symbol blocks. Read at most every 2 s; a bad file never blocks trading."""
+    now = time.time()
+    if now - float(_risk_guard_cache[0]) < 2.0:
+        return dict(_risk_guard_cache[1])
+    state: dict[str, Any] = {}
+    try:
+        with open(RISK_GUARD_PATH, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if isinstance(raw, dict):
+            state = raw
+    except FileNotFoundError:
+        state = {}
+    except Exception as e:  # noqa: BLE001
+        log.warning("risk guard file unreadable (%s) — ignoring", e)
+        state = {}
+    _risk_guard_cache[0] = now
+    _risk_guard_cache[1] = state
+    return dict(state)
 
 MAGIC_SHORT = 88001
 MAGIC_LONG1 = 88002
@@ -689,6 +718,9 @@ class MomentumScanner:
         if ex_leg:
             ex_entry = float(ex_leg.get("price_open") or 0)
             if ex_entry > 0:
+                if abs(ex_entry - float(short.entry or 0)) > 1e-12 and short.tp_price:
+                    # TP was set from the booked fill; keep it SHORT_TP_PCT below the real entry.
+                    short.tp_price = ex_entry * (1.0 - SHORT_TP_PCT / 100.0)
                 entry = ex_entry
                 short.entry = ex_entry
         return entry
@@ -1449,6 +1481,8 @@ class MomentumScanner:
             result = (False, reason)
         elif self._user_exec_halted:
             result = (False, "EMERGENCY_STOP")
+        elif risk_guard_state().get("halted"):
+            result = (False, f"RISK_HALT: {risk_guard_state().get('reason') or 'risk guardian'}")
         else:
             cool = 0.0
             try:
@@ -1554,8 +1588,15 @@ class MomentumScanner:
         )
 
     def _in_entry_cooldown(self, symbol: str) -> bool:
+        now_ms = int(time.time() * 1000)
         until = int(self._entry_cooldown_until_ms.get(symbol.upper()) or 0)
-        return until > int(time.time() * 1000)
+        if until > now_ms:
+            return True
+        blocks = risk_guard_state().get("symbol_blocks") or {}
+        try:
+            return int((blocks.get(symbol.upper()) or {}).get("until_ms") or 0) > now_ms
+        except (AttributeError, TypeError, ValueError):
+            return False
 
     def _cooldown_ms_for_reason(self, reason: str) -> int:
         """Longer cool after failed hedge episodes; keep default after clean SHORT_TP."""
@@ -2203,6 +2244,49 @@ class MomentumScanner:
                     )
         return issues
 
+    def _ensure_short_tp_orders(self, open_syms: set[str]) -> None:
+        """Put back a missing resting TP on a live short (adopted after restart, or the
+        entry-time TP was skipped). Same price the scanner already manages — no strategy change."""
+        blocked, _ = _exec_env_blocked()
+        place = getattr(self._connector, "place_tp_market", None)
+        list_orders = getattr(self._connector, "open_orders", None)
+        cfg = getattr(self._connector, "cfg", None)
+        if blocked or not callable(place) or not callable(list_orders) or getattr(cfg, "paper", False):
+            return
+        seen = self.__dict__.setdefault("_tp_restore", {})
+        now = time.time()
+        for sym in list(seen):
+            if sym not in open_syms:
+                seen.pop(sym, None)
+        for sym in sorted(open_syms):
+            coin = self._coins.get(sym)
+            short = coin.short if coin else None
+            if not short or not short.tp_price or short.qty <= 0:
+                continue
+            state = seen.get(sym) or {}
+            if state.get("ok") or now - float(state.get("ts") or 0) < TP_RESTORE_RETRY_S:
+                continue
+            seen[sym] = {"ts": now, "ok": False}
+            if coin.price and coin.price <= short.tp_price:
+                continue  # already through TP — the scanner's own exit handles it
+            try:
+                rows = list_orders(sym) or []
+            except Exception as e:  # noqa: BLE001
+                log.info("TP_RESTORE_DEFER coin=%s err=%s", sym, e)
+                continue
+            if any(
+                "TAKE_PROFIT" in str(o.get("type") or "").upper() and str(o.get("side") or "").upper() == "BUY"
+                for o in rows
+            ):
+                seen[sym]["ok"] = True
+                continue
+            r = place(sym, "SELL", float(short.tp_price), float(short.qty), client_id=f"tpr_{sym}_{int(now)}"[:36])
+            if r.get("ok"):
+                seen[sym]["ok"] = True
+                log.info("TP_RESTORE_OK coin=%s tp=%s qty=%s order=%s", sym, short.tp_price, short.qty, r.get("order_id"))
+            else:
+                log.warning("TP_RESTORE_FAIL coin=%s tp=%s err=%s", sym, short.tp_price, r.get("error"))
+
     def reconcile_from_exchange(self) -> dict[str, Any]:
         """Sync scanner state to Binance — flatten orphan longs, adopt live shorts, reset flat symbols."""
         with self._lock:
@@ -2302,6 +2386,7 @@ class MomentumScanner:
                 self._reset_coin_state(coin)
                 reset.append(coin.symbol)
         self._align_leg_quantities(positions)
+        self._ensure_short_tp_orders(open_syms)
         if not self._recovery_complete and getattr(self._connector, "_connected", False):
             self._recovery_complete = True
             log.info("RECOVERY_COMPLETE open_symbols=%s adopted=%s", sorted(open_syms), adopted.get("symbols"))

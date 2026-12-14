@@ -1237,6 +1237,20 @@ def api_status():
                     "server": "testnet" if connector.cfg.testnet else "mainnet",
                     "currency": "USDT",
                 }
+    # Testnet status reads /balance (no UPNL), so floating sat at 0 with a short open. Take it from
+    # the same open-position rows /api/positions serves, so Home and Positions always agree.
+    acct_view = snap.get("account")
+    if connector.cfg.testnet and isinstance(acct_view, dict) and acct_view.get("balance") is not None:
+        try:
+            legs = connector.cached_positions() or []
+            if legs:
+                upnl = round(sum(float(p.get("profit") or 0) for p in legs), 8)
+                acct_view = dict(acct_view)
+                acct_view["profit"] = upnl
+                acct_view["equity"] = float(acct_view["balance"]) + upnl
+                snap["account"] = acct_view
+        except Exception as e:
+            log.debug("status upnl overlay: %s", e)
     # Keep exec margin cache warm from status polls so manual taps skip account REST.
     try:
         acct = snap.get("account") or {}
@@ -1926,6 +1940,29 @@ def api_order_status(order_id: int, symbol: str = _DEFAULT_SYMBOL):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+@app.get("/api/open-orders")
+def api_open_orders(symbol: str):
+    """Resting orders for one symbol (weight 1) — the reconciler checks every open leg has its TP."""
+    sym = symbol.upper()
+    if connector.cfg.paper or not connector.cfg.api_key:
+        return {"ok": True, "symbol": sym, "orders": []}
+    try:
+        rows = connector.open_orders(sym) or []
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "symbol": sym, "orders": [], "error": str(e)[:200]}
+    keep = ("orderId", "clientOrderId", "type", "side", "positionSide", "stopPrice", "price",
+            "origQty", "closePosition", "reduceOnly", "status", "time")
+    return {"ok": True, "symbol": sym, "orders": [{k: o.get(k) for k in keep} for o in rows]}
+
+
+@app.get("/api/agents/status")
+def api_agents_status():
+    """Latest desk-agent reports + recent alerts (written by desk_agents/*, read-only here)."""
+    import desk_agents.common as dac
+
+    return dac.status_bundle()
+
+
 @app.get("/api/trade-calendar")
 def api_trade_calendar(days: int = 400):
     lim = max(30, min(730, int(days)))
@@ -1951,7 +1988,10 @@ def api_logs(limit: int = 50, symbol: str | None = None):
         from paper_simulator import paper_store
 
         return {"deals": paper_store.recent_deals(lim), "ok": True}
-    sticky = list(getattr(connector, "_last_good_deals", None) or [])[:lim]
+    sticky = list(getattr(connector, "_last_good_deals", None) or [])
+    if sym:
+        sticky = [d for d in sticky if str(d.get("symbol") or "").upper() == sym]
+    sticky = sticky[:lim]
     if not connector.cfg.api_key:
         return {"deals": sticky, "ok": bool(sticky), "note": "not connected", "stale": bool(sticky)}
     try:
@@ -1960,7 +2000,10 @@ def api_logs(limit: int = 50, symbol: str | None = None):
         # Always prefer union: if fetch is shorter than sticky, sticky wins as base.
         if sticky and len(deals or []) < len(sticky):
             # recent_deals already unions into sticky store; re-read for response.
-            deals = list(getattr(connector, "_last_good_deals", None) or [])[:lim] or deals or sticky
+            fresh = list(getattr(connector, "_last_good_deals", None) or [])
+            if sym:
+                fresh = [d for d in fresh if str(d.get("symbol") or "").upper() == sym]
+            deals = fresh[:lim] or deals or sticky
         if not deals and sticky:
             deals = sticky
         return {
