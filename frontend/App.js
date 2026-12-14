@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { hideBootSplash } from './lib/bootSplash';
@@ -41,9 +41,15 @@ function AppContent() {
   // Instant tab switch — never wrap setTab in startTransition (that deferred the highlight).
   const onTabChange = useCallback((name) => {
     setTab(name);
-    if (name === 'trade') setTradeVisited(true);
-    setMounted((m) => (m[name] ? m : { ...m, [name]: true }));
+    // First-visit mount and Trade bars are heavy — let the tab highlight + already-mounted
+    // screen paint first; this work follows and a new tap can interrupt it.
+    startTransition(() => {
+      if (name === 'trade') setTradeVisited(true);
+      setMounted((m) => (m[name] ? m : { ...m, [name]: true }));
+    });
   }, []);
+  // Screens catch up (re-render with fresh data) on the deferred tab, after the switch paints.
+  const activeTab = useDeferredValue(tab);
 
   // Idle-warm Risk only (light). Trade/Settings mount on first tap so Home stays snappy.
   useEffect(() => {
@@ -61,16 +67,16 @@ function AppContent() {
   // Slow REST when not on Trade/Risk so tab switches are not fighting position storms.
   const desk = useDeskSession({
     enabled: deskEnabled,
-    loadBars: tradeVisited || tab === 'trade',
+    loadBars: tradeVisited || activeTab === 'trade',
     pollTicks: true,
-    pauseFeedUi: tab !== 'trade' && tab !== 'risk',
+    pauseFeedUi: activeTab !== 'trade' && activeTab !== 'risk',
   });
   const tickScanner = useTickScanner(baseUrl, {
     enabled: scannerEnabled,
     connected,
     sessionEpoch,
     // Buffer scanner row churn off Home/Trade so tab switches stay instant.
-    pauseUi: tab !== 'scanner' && tab !== 'trade',
+    pauseUi: activeTab !== 'scanner' && activeTab !== 'trade',
   });
 
   const { done: onboardingDone, markDone: markOnboardingDone } = useOnboardingDone();
@@ -115,13 +121,13 @@ function AppContent() {
             connected={connected}
             account={homeAccount}
             positions={homePositions}
-            active={tab === 'scanner'}
+            active={activeTab === 'scanner'}
           />
         </View>
       ) : null}
       {mounted.risk ? (
         <View style={tabStyle('risk')} pointerEvents={tab === 'risk' ? 'auto' : 'none'} collapsable={false}>
-          <RiskScreen pad={pad} desk={desk} onOpenProfile={openProfile} active={tab === 'risk'} />
+          <RiskScreen pad={pad} desk={desk} onOpenProfile={openProfile} active={activeTab === 'risk'} />
         </View>
       ) : null}
       {mounted.trade ? (
@@ -131,13 +137,13 @@ function AppContent() {
             desk={desk}
             scanner={tickScanner}
             onOpenProfile={openProfile}
-            active={tab === 'trade'}
+            active={activeTab === 'trade'}
           />
         </View>
       ) : null}
       {mounted.profile ? (
         <View style={tabStyle('profile')} pointerEvents={tab === 'profile' ? 'auto' : 'none'} collapsable={false}>
-          <ProfileScreen pad={pad} active={tab === 'profile'} />
+          <ProfileScreen pad={pad} active={activeTab === 'profile'} />
         </View>
       ) : null}
 

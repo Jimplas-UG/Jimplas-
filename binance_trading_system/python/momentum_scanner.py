@@ -2264,7 +2264,9 @@ class MomentumScanner:
             if not short or not short.tp_price or short.qty <= 0:
                 continue
             state = seen.get(sym) or {}
-            if state.get("ok") or now - float(state.get("ts") or 0) < TP_RESTORE_RETRY_S:
+            # Re-verify even after success: a failed close cancels resting orders first and
+            # can leave the leg open with no TP (SKYAI Dec 14).
+            if now - float(state.get("ts") or 0) < TP_RESTORE_RETRY_S:
                 continue
             seen[sym] = {"ts": now, "ok": False}
             if coin.price and coin.price <= short.tp_price:
@@ -4194,7 +4196,7 @@ class MomentumScanner:
                     except Exception as e:  # noqa: BLE001
                         # Socket errors raised here skipped the backoff and the outcome record.
                         # State is kept, and the exchange decides what happens next.
-                        log.warning("scanner close %s raised %s: %s", sym, type(e).__name__, e)
+                        log.warning("scanner close %s raised %s: %s", sym, type(e).__name__, e, exc_info=True)
                         close_result = {
                             "ok": False,
                             "error": f"close_raised:{type(e).__name__}",

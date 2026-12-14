@@ -1566,7 +1566,7 @@ class BinanceConnector:
             entry_side=entry_side,
         )
         try:
-            resp = self._request_keepalive("POST", "/fapi/v1/order", params, signed=True, timeout=8.0)
+            resp = self._post_conditional(params, keepalive=True)
             return {"ok": True, "order_id": resp.get("orderId")}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -1833,6 +1833,32 @@ class BinanceConnector:
         else:
             params["reduceOnly"] = "true"
         return params
+
+    @staticmethod
+    def _algo_params(params: dict[str, Any]) -> dict[str, Any]:
+        """Classic conditional params → Algo Order API (POST /fapi/v1/algoOrder).
+        Binance moved STOP/TAKE_PROFIT(_MARKET)/TRAILING to the Algo service; the classic
+        endpoint now answers -4120 "Order type not supported for this endpoint"."""
+        out = {k: v for k, v in params.items() if k not in ("stopPrice", "newClientOrderId")}
+        out["algoType"] = "CONDITIONAL"
+        if "stopPrice" in params:
+            out["triggerPrice"] = params["stopPrice"]
+        if params.get("newClientOrderId"):
+            out["clientAlgoId"] = str(params["newClientOrderId"])[:36]
+        return out
+
+    def _post_conditional(self, params: dict[str, Any], *, keepalive: bool = False) -> dict[str, Any]:
+        """Place a TP/SL trigger order via the Algo service. Returns the response with
+        orderId = algoId so callers written for the classic endpoint keep working."""
+        send = self._request_keepalive if keepalive else self._request
+        kw: dict[str, Any] = {"signed": True}
+        if keepalive:
+            kw["timeout"] = 8.0
+        resp = send("POST", "/fapi/v1/algoOrder", self._algo_params(params), **kw) or {}
+        resp = dict(resp)
+        resp.setdefault("orderId", resp.get("algoId"))
+        resp["algo"] = True
+        return resp
 
     def _validate_order_qty(self, qty: float, price: float, info: dict[str, Any]) -> tuple[float, str | None]:
         step = float(info.get("stepSize") or 0.001)
@@ -2967,8 +2993,36 @@ class BinanceConnector:
         return len(self.positions(symbol)) > 0
 
     def open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """Resting orders incl. Algo-service triggers (TP/SL live there now), in classic shape."""
         sym = (symbol or self.cfg.symbol).upper()
-        return self._request("GET", "/fapi/v1/openOrders", {"symbol": sym}, signed=True)
+        rows = list(self._request("GET", "/fapi/v1/openOrders", {"symbol": sym}, signed=True) or [])
+        return rows + self.open_algo_orders(sym)
+
+    def open_algo_orders(self, symbol: str) -> list[dict[str, Any]]:
+        sym = symbol.upper()
+        # Raise on failure: an empty list would read as "no TP on the exchange".
+        raw = self._request("GET", "/fapi/v1/openAlgoOrders", {"symbol": sym}, signed=True) or []
+        if isinstance(raw, dict):
+            raw = raw.get("orders") or raw.get("rows") or []
+        out = []
+        for o in raw:
+            out.append({
+                "orderId": o.get("algoId"),
+                "clientOrderId": o.get("clientAlgoId"),
+                "symbol": o.get("symbol"),
+                "type": o.get("orderType") or o.get("type"),
+                "side": o.get("side"),
+                "positionSide": o.get("positionSide"),
+                "stopPrice": o.get("triggerPrice"),
+                "price": o.get("price"),
+                "origQty": o.get("quantity"),
+                "closePosition": o.get("closePosition"),
+                "reduceOnly": o.get("reduceOnly"),
+                "status": o.get("algoStatus"),
+                "time": o.get("createTime"),
+                "algo": True,
+            })
+        return out
 
     def cancel_all_orders(self, symbol: str | None = None, *, bypass_rest_cool: bool = False) -> None:
         sym = (symbol or self.cfg.symbol).upper()
@@ -2982,6 +3036,17 @@ class BinanceConnector:
             )
         except RuntimeError as e:
             log.warning("cancel_all: %s", e)
+        # TP/SL triggers live in the Algo service — a closed position must not leave one behind.
+        try:
+            self._request(
+                "DELETE",
+                "/fapi/v1/algoOpenOrders",
+                {"symbol": sym},
+                signed=True,
+                bypass_rest_cool=bypass_rest_cool,
+            )
+        except RuntimeError as e:
+            log.warning("cancel_all algo: %s", e)
 
     def query_order_by_client_id(self, symbol: str, client_order_id: str) -> dict[str, Any] | None:
         """Look up order by clientOrderId — used after timeout to avoid double-tap."""
@@ -3065,6 +3130,11 @@ class BinanceConnector:
         """
         if str(o.get("x") or "").upper() != "TRADE":
             return
+        try:
+            if abs(float(o.get("rp") or 0)) > 0:
+                self._calendar_dirty = True  # a close: next calendar read rebuilds from income
+        except (TypeError, ValueError):
+            pass
         qty = float(o.get("l") or 0)
         px = float(o.get("L") or 0)
         if qty <= 0 or px <= 0:
@@ -3258,7 +3328,7 @@ class BinanceConnector:
             client_order_id=client_id,
             entry_side=side,
         )
-        return self._request("POST", "/fapi/v1/order", params, signed=True)
+        return self._post_conditional(params)
 
     def order_market(
         self,
@@ -3953,6 +4023,14 @@ class BinanceConnector:
         # While the weight minute is paused, hand back the UTC book we already built.
         # Waiting here made the phone time out and fall back to the partial fill list.
         cache_age = time.time() - float(getattr(self, "_last_good_calendar_ts", 0.0) or 0.0)
+        # Income is a heavy endpoint; app polls + desk agents asked every minute and pushed
+        # testnet into HARD weight pauses (which then blocked a manual close). Serve a fresh copy.
+        ttl = float(os.environ.get("CALENDAR_CACHE_TTL_S", "120") or 120)
+        if sticky_tz == tz_name and sticky_map and cache_age < ttl and not getattr(self, "_calendar_dirty", False):
+            cached = dict(self._last_good_calendar or {})
+            cached["ok"] = True
+            cached["tz"] = tz_name
+            return cached
         if (
             sticky_tz == tz_name
             and sticky_map
@@ -4028,6 +4106,7 @@ class BinanceConnector:
         if income_ok or days_out:
             self._last_good_calendar = dict(out)
             self._last_good_calendar_ts = time.time()
+            self._calendar_dirty = False
             self._persist_history_cache()
             return out
         if self._last_good_calendar and sticky_map:

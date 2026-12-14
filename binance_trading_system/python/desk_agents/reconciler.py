@@ -113,13 +113,20 @@ def run() -> int:
 
     open_syms = sorted({str(p.get("symbol") or "").upper() for p in positions if float(p.get("volume") or 0) > 0})
     orders: dict[str, list[dict[str, Any]]] = {}
+    unknown: list[str] = []
     for s in open_syms:
         try:
-            orders[s] = C.bridge_get("/api/open-orders", {"symbol": s}).get("orders") or []
+            r = C.bridge_get("/api/open-orders", {"symbol": s})
         except C.BridgeError:
-            orders[s] = []
-    missing = check_tp(positions, orders)
-    if missing and _grace(st, "TP_ORDER", True, 300):
+            r = {"ok": False}
+        if r.get("ok") is False:
+            unknown.append(s)  # could not read (rate-limit pause) — not evidence of a missing TP
+        else:
+            orders[s] = r.get("orders") or []
+    missing = [m for m in check_tp([p for p in positions if str(p.get("symbol") or "").upper() not in unknown], orders)]
+    if unknown and not missing:
+        add("TP_ORDER", "warn", f"could not read orders for {', '.join(unknown)} — will re-check")
+    elif missing and _grace(st, "TP_ORDER", True, 300):
         add("TP_ORDER", "critical",
             f"no take-profit order on Binance for {', '.join(missing)} (bot's own TP still watches)", "critical")
     elif missing:

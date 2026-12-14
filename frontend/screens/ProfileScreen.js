@@ -19,7 +19,7 @@ function ProfileScreen({ pad, active = true }) {
 
       <View style={{ height: 20 }} />
       <PilotSectionTitle title="Exchange connection" />
-      <BinanceBridgePanel />
+      <BinanceBridgePanel active={active} />
     </ScrollView>
   );
 }

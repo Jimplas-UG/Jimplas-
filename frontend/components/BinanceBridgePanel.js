@@ -60,7 +60,7 @@ function formatLoginEnvError(detail, testnet) {
   return msg;
 }
 
-export default function BinanceBridgePanel() {
+export default function BinanceBridgePanel({ active = true } = {}) {
   const { colors: C } = useBilshenzTheme();
   const mode = getBrokerMode();
   const metroLan = getMetroLanHost();
@@ -82,6 +82,12 @@ export default function BinanceBridgePanel() {
   const graceUntilRef = useRef(0);
   const pollRef = useRef(null);
   const reconnectRef = useRef(false);
+  // refresh() reads these through refs. As deps they re-created refresh on every status reply,
+  // which re-ran the connect effect → refresh → setAccount → loop (~3 requests / 0.33 s, nonstop).
+  const accountRef = useRef(account);
+  accountRef.current = account;
+  const connectedRef = useRef(connected);
+  connectedRef.current = connected;
 
   const hasCredentials = mode === 'paper' || (apiKey.trim() && apiSecret.trim());
 
@@ -168,7 +174,7 @@ export default function BinanceBridgePanel() {
         setBridgeMode(null);
         if (session.error) setErr(session.error);
         return;
-      } else if (connected && !reconnectRef.current) {
+      } else if (connectedRef.current && !reconnectRef.current) {
         reconnectRef.current = true;
         try {
           const restored = await restoreBinanceBridgeSession(b, 18000);
@@ -188,11 +194,11 @@ export default function BinanceBridgePanel() {
         } finally {
           reconnectRef.current = false;
         }
-        if (!account && !connected) return;
+        if (!accountRef.current && !connectedRef.current) return;
       } else if (session.error && Date.now() > graceUntilRef.current) {
         setErr(session.error);
       }
-      if (!session.ok && !account) return;
+      if (!session.ok && !accountRef.current) return;
 
       const tkRes = await binanceFetch(b, `/api/tick/${DEFAULT_CHART_SYMBOL}`, {}, 10000);
       if (tkRes.ok) setTick(await tkRes.json());
@@ -214,7 +220,7 @@ export default function BinanceBridgePanel() {
         setErr(formatBinanceNetworkError(msg, b));
       }
     }
-  }, [applySession, account, baseUrl, connected, setConnected]);
+  }, [applySession, baseUrl, setConnected]);
 
   const onTestnetChange = useCallback(
     async (next) => {
@@ -322,6 +328,14 @@ export default function BinanceBridgePanel() {
     stopPoll();
     return undefined;
   }, [connected, hasCredentials, sessionReady, baseUrl, refresh, refreshMarketData]);
+
+  // Keep the Settings account card fresh while it is on screen — one light refresh / 15s,
+  // nothing while another tab is showing.
+  useEffect(() => {
+    if (!active || !hasCredentials || !connected || !baseUrl) return undefined;
+    const id = setInterval(() => void refresh(), 15000);
+    return () => clearInterval(id);
+  }, [active, hasCredentials, connected, baseUrl, refresh]);
 
   useEffect(() => {
     const b = baseUrl?.trim();

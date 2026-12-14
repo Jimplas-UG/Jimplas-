@@ -227,6 +227,10 @@ def test_tp_restore_on_adopted_short() -> None:
     assert len(s._connector.placed[0][4]) <= 36
     M.MomentumScanner._ensure_short_tp_orders(s, {"MIRAUSDT"})
     assert len(s._connector.placed) == 1  # done once, not every reconcile
+    # a failed close cancelled the TP: after the retry window it is re-checked and put back
+    s._tp_restore["MIRAUSDT"]["ts"] -= M.TP_RESTORE_RETRY_S + 1
+    M.MomentumScanner._ensure_short_tp_orders(s, {"MIRAUSDT"})
+    assert len(s._connector.placed) == 2, s._connector.placed
     # existing TP → nothing placed; price through TP → nothing placed; exec off → nothing
     s2 = Fake()
     s2._coins, s2._connector = {"MIRAUSDT": coin}, Conn([{"type": "TAKE_PROFIT_MARKET", "side": "BUY"}])

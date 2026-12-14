@@ -84,7 +84,64 @@ def test_hydrate_and_remember_keep_fills() -> None:
     assert sorted(d["ticket"] for d in c._last_good_deals if d["symbol"] == "SAPIENUSDT") == [1, 5]
 
 
+def test_tp_goes_to_algo_service() -> None:
+    """Binance answers -4120 for TAKE_PROFIT_MARKET on /fapi/v1/order — it must use /fapi/v1/algoOrder."""
+    c = BinanceConnector(BinanceConfig())
+    calls = []
+
+    def fake(method, path, params=None, signed=False, timeout=10.0, *a, **kw):
+        calls.append((method, path, dict(params or {})))
+        if path == "/fapi/v1/algoOrder":
+            return {"algoId": 777, "clientAlgoId": params.get("clientAlgoId"), "algoStatus": "NEW"}
+        if path == "/fapi/v1/openOrders":
+            return []
+        if path == "/fapi/v1/openAlgoOrders":
+            return [{"algoId": 777, "clientAlgoId": "x_TP", "orderType": "TAKE_PROFIT_MARKET", "side": "BUY",
+                     "positionSide": "SHORT", "triggerPrice": "0.05364", "quantity": "4193", "algoStatus": "NEW",
+                     "symbol": "SKYAIUSDT"}]
+        return {}
+
+    c._request = fake
+    c._request_keepalive = fake
+    c.get_symbol_spec = lambda sym: {"tickSize": 0.00001, "stepSize": 1.0}
+    c.is_hedge_mode = lambda: True
+    r = c.place_tp_market("SKYAIUSDT", "SELL", 0.053640, 4193.2, client_id="BSV32_SHORT_abc_TP")
+    assert r == {"ok": True, "order_id": 777}, r
+    m, path, p = calls[-1]
+    assert (m, path) == ("POST", "/fapi/v1/algoOrder"), calls
+    assert p["algoType"] == "CONDITIONAL" and p["type"] == "TAKE_PROFIT_MARKET" and p["side"] == "BUY"
+    assert abs(float(p["triggerPrice"]) - 0.05364) < 1e-12 and "stopPrice" not in p
+    assert p["clientAlgoId"] == "BSV32_SHORT_abc_TP" and "newClientOrderId" not in p
+    assert p["positionSide"] == "SHORT" and "reduceOnly" not in p  # hedge mode: no reduceOnly
+    rows = c.open_orders("SKYAIUSDT")
+    assert rows[0]["type"] == "TAKE_PROFIT_MARKET" and rows[0]["side"] == "BUY" and rows[0]["orderId"] == 777
+    assert rows[0]["stopPrice"] == "0.05364" and rows[0]["algo"] is True
+    calls.clear()
+    c.cancel_all_orders("SKYAIUSDT")
+    assert [x[1] for x in calls] == ["/fapi/v1/allOpenOrders", "/fapi/v1/algoOpenOrders"], calls
+
+
+def test_calendar_cached_until_a_close() -> None:
+    import time as _t
+
+    c = BinanceConnector(BinanceConfig())
+    c.cfg.api_key = "k"
+    from calendar_pnl import calendar_tz_name
+
+    c._last_good_calendar = {"ok": True, "tz": calendar_tz_name(), "total_pnl": -1.0,
+                             "days": [{"date": "2026-12-14", "pnl": -1.0, "trades": 1}]}
+    c._last_good_calendar_ts = _t.time()
+    c._fetch_realized_income_rows = lambda *a, **k: (_ for _ in ()).throw(AssertionError("income fetched"))
+    out = c.trade_pnl_calendar(30)
+    assert out["total_pnl"] == -1.0 and out["ok"]  # served from cache, no income call
+    c.note_user_fill({"x": "TRADE", "X": "FILLED", "s": "SKYAIUSDT", "S": "BUY", "ps": "SHORT", "l": "1",
+                      "L": "0.05", "rp": "-20.3", "n": "0.1", "N": "USDT", "t": 9, "i": 9, "T": 9, "c": "c", "z": "1"})
+    assert c._calendar_dirty is True  # a close forces the next read to rebuild
+
+
 if __name__ == "__main__":
+    test_calendar_cached_until_a_close()
+    test_tp_goes_to_algo_service()
     test_multi_fill_close_keeps_every_fill()
     test_hydrate_and_remember_keep_fills()
     test_stream_entry_appears_in_history()
