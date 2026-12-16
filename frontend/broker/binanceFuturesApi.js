@@ -32,36 +32,35 @@ export function binanceHeaders(baseUrl, extraHeaders = {}) {
 export async function binanceFetch(baseUrl, path, options = {}, timeoutMs = 15000) {
   const b = base(baseUrl);
   const url = path.startsWith('http') ? path : `${b}${path.startsWith('/') ? path : `/${path}`}`;
-  if (b.includes('/v1/binance')) {
+  const viaDesk = b.includes('/v1/binance');
+  const { getUserAccessToken, waitForUserAccessToken, refreshRejectedToken } = require('../lib/userAccessToken');
+  if (viaDesk && !getUserAccessToken()) {
     // At app start the bridge probe can run before sign-in has loaded: wait for the login token.
-    const { getUserAccessToken, waitForUserAccessToken } = require('../lib/userAccessToken');
-    if (!getUserAccessToken()) await waitForUserAccessToken(Math.min(8000, timeoutMs));
+    await waitForUserAccessToken(Math.min(8000, timeoutMs));
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      ...options,
-      signal: ctrl.signal,
-      headers: binanceHeaders(b, options.headers || {}),
-    });
-    if (res.status === 401 && b.includes('/v1/binance')) {
-      // desk-api login rejection (not a Binance key error): let AuthContext refresh or sign out.
-      res
-        .clone()
-        .json()
-        .then((j) => {
-          if (j?.error === 'unauthorized' && /token|login/i.test(String(j?.reason || ''))) {
-            const { notifyUserTokenRejected } = require('../lib/userAccessToken');
-            notifyUserTokenRejected();
-          }
-        })
-        .catch(() => {});
+  const send = async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, {
+        ...options,
+        signal: ctrl.signal,
+        headers: binanceHeaders(b, options.headers || {}),
+      });
+    } finally {
+      clearTimeout(timer);
     }
-    return res;
-  } finally {
-    clearTimeout(timer);
-  }
+  };
+  const usedToken = getUserAccessToken();
+  const res = await send();
+  if (res.status !== 401 || !viaDesk) return res;
+  // desk-api refused the app login (not a Binance key error), so nothing ran: refresh it and send again.
+  const j = await res
+    .clone()
+    .json()
+    .catch(() => null);
+  if (j?.error !== 'unauthorized' || !/token|login/i.test(String(j?.reason || ''))) return res;
+  return (await refreshRejectedToken(usedToken)) ? send() : res;
 }
 
 export async function fetchBinanceConnected(apiBaseUrl, timeoutMs = 5000) {
@@ -538,8 +537,16 @@ export async function postBinanceClosePosition(
       if (!res.ok) {
         const coolMsg = String(j.detail?.error || j.error || snippet || '');
         // Frozen Sep 23–25 close cool: 429 / REST cool wait reported window (capped 12s) — never 400ms stub.
-        if ((res.status === 429 || /REST cooling|418|IP banned|positions_unavailable/i.test(coolMsg)) && attempt < 2) {
-          const m = coolMsg.match(/(\d+)\s*s/);
+        // The server re-reads the live position on every attempt, so a repeat can never over-close.
+        if (
+          (res.status === 429 ||
+            res.status >= 500 ||
+            /cooling|418|IP banned|positions_unavailable|close_raised|close_backoff|position_query_failed|timed? ?out/i.test(
+              coolMsg,
+            )) &&
+          attempt < 2
+        ) {
+          const m = coolMsg.match(/(\d+)\s*s\b/);
           const waitS = Math.min(Math.max(Number(m?.[1]) || 3, 1), 12);
           await new Promise((r) => setTimeout(r, waitS * 1000 + 250));
           continue;

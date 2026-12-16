@@ -23,7 +23,7 @@ export default function AnimatedHexLogo({ size = VB, style }) {
   const [tick, setTick] = useState(() => Date.now());
 
   useEffect(() => {
-    const id = setInterval(() => setTick(Date.now()), 250);
+    const id = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 

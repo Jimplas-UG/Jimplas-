@@ -26,6 +26,13 @@ function fmtVol(n) {
 }
 
 function parseCloseError(r) {
+  const raw = `${r.error || ''} ${r.bodySnippet || ''}`;
+  if (/close_raised|cooling|positions_unavailable|position_query_failed/i.test(raw)) {
+    return 'Binance is limiting requests right now. The position is still open with its stop and take-profit on Binance. Try again in a few seconds.';
+  }
+  if (r.connected === false) {
+    return `No answer from the server — check your internet, then check the position before trying again. (${r.bodySnippet || 'network'})`;
+  }
   if (r.error) return String(r.error);
   const s = r.bodySnippet || '';
   if (s.includes('less_than_equal') && s.includes('volume')) {

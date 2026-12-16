@@ -1,15 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
-import { useBilshenzTheme } from '../../contexts/ThemeContext';
+import React, { useState } from 'react';
+import { Alert } from 'react-native';
 import { apiForgotPassword, apiResetPassword, friendlyAuthError } from '../../lib/authApi';
-import { createAuthStyles } from '../../theme/authStyles';
 import AuthShell from '../../components/auth/AuthShell';
-import PasswordField from '../../components/auth/PasswordField';
+import {
+  AuthButton,
+  AuthField,
+  AuthHeading,
+  AuthNotice,
+  AuthPassword,
+  AuthSegment,
+  AuthSwitch,
+} from '../../components/auth/AuthUI';
 
 export default function ForgotPasswordScreen({ onLogin, initialToken = '' }) {
-  const { colors: C } = useBilshenzTheme();
-  const st = useMemo(() => createAuthStyles(C), [C]);
-
   const [step, setStep] = useState(initialToken ? 'reset' : 'request');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -63,86 +66,70 @@ export default function ForgotPasswordScreen({ onLogin, initialToken = '' }) {
 
   return (
     <AuthShell>
-      <View style={st.card}>
-        <Text style={st.title}>{step === 'request' ? 'Forgot password' : 'Reset password'}</Text>
-        <Text style={st.subtitle}>
-          {step === 'request'
-            ? 'We will send a secure reset link or OTP to your email.'
-            : 'Choose a strong new password for your account.'}
-        </Text>
+      <AuthHeading title={step === 'request' ? 'Forgot password' : 'Set a new password'}>
+        {step === 'request'
+          ? 'Enter your email and choose how to reset it.'
+          : 'Choose a strong password you do not use elsewhere.'}
+      </AuthHeading>
 
-        {step === 'request' ? (
-          <>
-            <Text style={st.label}>Email</Text>
-            <TextInput
-              style={st.input}
-              value={email}
-              onChangeText={setEmail}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              placeholder="you@firm.com"
-              placeholderTextColor={C.dim2}
+      {step === 'request' ? (
+        <>
+          <AuthField
+            label="Email"
+            icon="mail"
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            keyboardType="email-address"
+            placeholder="you@example.com"
+          />
+          <AuthSegment
+            value={via}
+            onChange={setVia}
+            options={[
+              { id: 'email', label: 'Email link' },
+              { id: 'otp', label: '6-digit code' },
+            ]}
+          />
+          <AuthNotice>{err}</AuthNotice>
+          <AuthButton title={via === 'otp' ? 'Send code' : 'Send link'} onPress={onRequest} busy={busy} />
+        </>
+      ) : (
+        <>
+          {!token ? (
+            <AuthField
+              label="Reset code"
+              icon="key"
+              value={code}
+              onChangeText={setCode}
+              keyboardType="number-pad"
+              placeholder="6-digit code"
+              maxLength={6}
             />
-            <View style={st.row}>
-              {[
-                { id: 'email', label: 'Email link' },
-                { id: 'otp', label: 'OTP code' },
-              ].map((opt) => (
-                <Pressable
-                  key={opt.id}
-                  onPress={() => setVia(opt.id)}
-                  style={[st.chip, via === opt.id && st.chipActive]}>
-                  <Text style={[st.chipTxt, via === opt.id && st.chipTxtActive]}>{opt.label}</Text>
-                </Pressable>
-              ))}
-            </View>
-            <Pressable style={[st.btn, busy && st.btnDisabled]} onPress={onRequest} disabled={busy}>
-              {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.btnTxt}>SEND RESET</Text>}
-            </Pressable>
-          </>
-        ) : (
-          <>
-            {!token ? (
-              <>
-                <Text style={st.label}>OTP code</Text>
-                <TextInput
-                  style={st.input}
-                  value={code}
-                  onChangeText={setCode}
-                  keyboardType="number-pad"
-                  placeholder="6-digit code"
-                  placeholderTextColor={C.dim2}
-                  maxLength={6}
-                />
-              </>
-            ) : null}
-            <PasswordField value={password} onChangeText={setPassword} showStrength placeholder="New password" />
-            <PasswordField
-              label="Confirm password"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              placeholder="Repeat password"
-            />
-            <Pressable style={[st.btn, busy && st.btnDisabled]} onPress={onReset} disabled={busy}>
-              {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.btnTxt}>UPDATE PASSWORD</Text>}
-            </Pressable>
-          </>
-        )}
+          ) : null}
+          <AuthPassword
+            label="New password"
+            value={password}
+            onChangeText={setPassword}
+            autoComplete="new-password"
+            placeholder="At least 8 characters"
+            showStrength
+          />
+          <AuthPassword
+            label="Confirm password"
+            value={confirmPassword}
+            onChangeText={setConfirmPassword}
+            autoComplete="new-password"
+            placeholder="Repeat password"
+          />
+          <AuthNotice>{err}</AuthNotice>
+          <AuthButton title="Update password" onPress={onReset} busy={busy} />
+        </>
+      )}
 
-        {err ? (
-          <View style={st.errorBox}>
-            <Text style={st.errorTxt}>{err}</Text>
-          </View>
-        ) : null}
-      </View>
-
-      <View style={st.footer}>
-        <Pressable onPress={onLogin}>
-          <Text style={st.btnGhostTxt}>
-            Back to <Text style={st.link}>Sign in</Text>
-          </Text>
-        </Pressable>
-      </View>
+      <AuthSwitch text="Remembered it?" action="Sign in" onPress={onLogin} />
     </AuthShell>
   );
 }

@@ -1,6 +1,8 @@
 """Shared plumbing for the desk agents: bridge client, state files, alerts, reports, log parsing."""
 from __future__ import annotations
 
+import glob
+import gzip
 import json
 import logging
 import os
@@ -30,7 +32,9 @@ def bridge_url() -> str:
 
 def trades_log_paths() -> list[str]:
     base = os.environ.get("DESK_AGENTS_TRADES_LOG", "/var/log/bilshenz/trades.log")
-    return [p for p in (base + ".1", base) if os.path.isfile(p)]
+    # Every rotation, oldest first: a busy log rotates several times a day, and reading only the last
+    # two files made the agents lose sight of trades that were still open.
+    return sorted((p for p in glob.glob(glob.escape(base) + "*") if os.path.isfile(p)), key=os.path.getmtime)
 
 
 def guard_path() -> Path:
@@ -217,23 +221,36 @@ _TS = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}) (\w+) \[([\w.]+)\] (.*
 
 def iter_log(since_epoch: float = 0.0) -> Iterator[tuple[float, str, str, str]]:
     """(epoch, level, logger, message) for bot log lines at/after since_epoch. Log times are host-local."""
+    out: list[tuple[float, str, str, str]] = []
+    seen: set[str] = set()  # logrotate copies, so a line can sit in two files
     for path in trades_log_paths():
+        lines: list[str] = []
         try:
-            fh = open(path, encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        with fh:
-            for line in fh:
-                m = _TS.match(line.rstrip("\n"))
-                if not m:
-                    continue
-                try:
-                    ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
-                except ValueError:
-                    continue
-                if ts < since_epoch:
-                    continue
-                yield ts, m.group(2), m.group(3), m.group(4)
+            if os.path.getmtime(path) < since_epoch:
+                continue
+            opener = gzip.open if path.endswith(".gz") else open
+            with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if " skip " not in line:
+                        lines.append(line.rstrip("\n"))
+        except (OSError, EOFError) as e:
+            log.warning("log %s not fully read: %s", path, e)
+        for line in lines:
+            if line in seen:
+                continue
+            seen.add(line)
+            m = _TS.match(line)
+            if not m:
+                continue
+            try:
+                ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S"))
+            except ValueError:
+                continue
+            if ts < since_epoch:
+                continue
+            out.append((ts, m.group(2), m.group(3), m.group(4)))
+    out.sort(key=lambda r: r[0])  # by log time, not file time; equal seconds keep file order
+    yield from out
 
 
 def kv(msg: str) -> dict[str, str]:

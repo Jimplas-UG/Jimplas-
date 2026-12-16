@@ -178,18 +178,33 @@ export function useDeskSession({ enabled = true, loadBars = true, pollTicks = tr
     }
   }, [baseUrl, connected, riskDesk.resumeTrading]);
 
-  return {
-    baseUrl,
-    connected,
-    brokerFeed,
-    riskDesk,
-    useBrokerSession,
-    accountEquity,
-    lastBrokerMsg,
-    setLastBrokerMsg,
-    handleMarginModeChange,
-    triggerEmergencyStop,
-    resumeTrading,
-  };
+  return useMemo(
+    () => ({
+      baseUrl,
+      connected,
+      brokerFeed,
+      riskDesk,
+      useBrokerSession,
+      accountEquity,
+      lastBrokerMsg,
+      setLastBrokerMsg,
+      handleMarginModeChange,
+      triggerEmergencyStop,
+      resumeTrading,
+    }),
+    [
+      baseUrl,
+      connected,
+      brokerFeed,
+      riskDesk,
+      useBrokerSession,
+      accountEquity,
+      lastBrokerMsg,
+      setLastBrokerMsg,
+      handleMarginModeChange,
+      triggerEmergencyStop,
+      resumeTrading,
+    ],
+  );
 }
 

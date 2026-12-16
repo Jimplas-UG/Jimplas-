@@ -38,6 +38,20 @@ def _parse_book_ticker(msg: dict[str, Any]) -> dict[str, Any] | None:
     return {"symbol": sym, "bid": bid, "ask": ask, "time": ts, "source": "ws"}
 
 
+def _parse_mark_price(msg: dict[str, Any]) -> tuple[str, float] | None:
+    """<sym>@markPrice@1s frame — the price Binance uses for position PnL and liquidation."""
+    if str(msg.get("e") or "") != "markPriceUpdate":
+        return None
+    sym = str(msg.get("s") or "").upper()
+    try:
+        mark = float(msg.get("p") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not sym or mark <= 0:
+        return None
+    return sym, mark
+
+
 class BinanceTickStream:
     """Maintains live bookTicker cache and pushes ticks to bridge WebSocket clients."""
 
@@ -49,6 +63,9 @@ class BinanceTickStream:
         self._get_testnet = get_testnet
         self._symbols: set[str] = {default_symbol.upper()}
         self._ticks: dict[str, tuple[float, dict[str, Any]]] = {}
+        # Binance mark price per symbol (monotonic-free wall ts, mark).
+        self._marks: dict[str, tuple[float, float]] = {}
+        self._subscribed: frozenset[str] = frozenset()
         self._clients: set[tuple[WebSocket, str]] = set()
         self._task: asyncio.Task | None = None
         self._running = False
@@ -62,6 +79,7 @@ class BinanceTickStream:
             "last_error": self._last_error,
             "symbols": sorted(self._symbols),
             "cached": sorted(self._ticks.keys()),
+            "marks": sorted(self._marks.keys()),
         }
 
     def get_tick(self, symbol: str, max_age_sec: float = 15.0) -> dict[str, Any] | None:
@@ -73,6 +91,16 @@ class BinanceTickStream:
         if time.time() - ts > max_age_sec:
             return None
         return tick
+
+    def get_mark(self, symbol: str, max_age_sec: float = 5.0) -> float | None:
+        """Fresh Binance mark price (same number the Binance app uses for unrealized PnL)."""
+        ent = self._marks.get(symbol.upper())
+        if not ent:
+            return None
+        ts, mark = ent
+        if time.time() - ts > max_age_sec:
+            return None
+        return mark
 
     def subscribe_symbol(self, symbol: str) -> None:
         sym = symbol.upper()
@@ -162,12 +190,11 @@ class BinanceTickStream:
         syms = sorted(self._symbols)
         if not syms:
             syms = ["BTCUSDT"]
-        if len(syms) == 1:
-            url = f"{base}/{syms[0].lower()}@bookTicker"
-        else:
-            streams = "/".join(f"{s.lower()}@bookTicker" for s in syms)
-            root = base.rsplit("/ws", 1)[0]
-            url = f"{root}/stream?streams={streams}"
+        # bookTicker (bid/ask) + markPrice@1s (Binance PnL price) on one combined stream.
+        streams = "/".join(f"{s.lower()}@bookTicker/{s.lower()}@markPrice@1s" for s in syms)
+        root = base.rsplit("/ws", 1)[0]
+        url = f"{root}/stream?streams={streams}"
+        self._subscribed = frozenset(syms)
 
         log.info("connecting Binance WS %s testnet=%s", url, testnet)
         async with websockets.connect(
@@ -183,6 +210,11 @@ class BinanceTickStream:
             async for raw in ws:
                 if not self._running:
                     break
+                # A symbol added after connect (e.g. a new open position) is only streamed
+                # after a reconnect — without this it silently fell back to REST polling.
+                if set(self._symbols) - self._subscribed:
+                    log.info("tick stream resubscribe: %s", sorted(set(self._symbols) - self._subscribed))
+                    break
                 try:
                     payload = json.loads(raw)
                 except json.JSONDecodeError:
@@ -190,8 +222,19 @@ class BinanceTickStream:
                 data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
                 if not isinstance(data, dict):
                     continue
+                mp = _parse_mark_price(data)
+                if mp:
+                    sym, mark = mp
+                    self._marks[sym] = (time.time(), mark)
+                    ent = self._ticks.get(sym)
+                    if ent:
+                        await self._store_and_broadcast({**ent[1], "mark": mark})
+                    continue
                 tick = _parse_book_ticker(data)
                 if tick:
+                    m = self._marks.get(tick["symbol"])
+                    if m:
+                        tick["mark"] = m[1]
                     await self._store_and_broadcast(tick)
 
     async def _store_and_broadcast(self, tick: dict[str, Any]) -> None:

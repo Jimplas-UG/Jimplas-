@@ -1,14 +1,16 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import React, { useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { useBilshenzTheme } from '../../contexts/ThemeContext';
 import { apiResendVerification, friendlyAuthError } from '../../lib/authApi';
-import { createAuthStyles } from '../../theme/authStyles';
 import AuthShell from '../../components/auth/AuthShell';
+import {
+  AuthButton,
+  AuthField,
+  AuthHeading,
+  AuthNotice,
+  AuthOutlineButton,
+} from '../../components/auth/AuthUI';
 
 export default function VerifyEmailScreen({ onDone, initialToken = '' }) {
-  const { colors: C } = useBilshenzTheme();
-  const st = useMemo(() => createAuthStyles(C), [C]);
   const { verifyEmail, user, accessToken, busy, error, setError } = useAuth();
   const [token, setToken] = useState(initialToken);
   const [localErr, setLocalErr] = useState('');
@@ -36,41 +38,27 @@ export default function VerifyEmailScreen({ onDone, initialToken = '' }) {
 
   return (
     <AuthShell>
-      <View style={st.card}>
-        <Text style={st.title}>Verify email</Text>
-        <Text style={st.subtitle}>
-          {user?.emailVerified
-            ? 'Your email is already verified.'
-            : 'Paste the verification token from your email or use the in-app link.'}
-        </Text>
+      <AuthHeading title="Verify your email">
+        {user?.emailVerified ? 'Your email is already verified.' : 'Paste the code from your verification email.'}
+      </AuthHeading>
 
-        {!user?.emailVerified ? (
-          <>
-            <Text style={st.label}>Verification token</Text>
-            <TextInput
-              style={st.input}
-              value={token}
-              onChangeText={setToken}
-              autoCapitalize="none"
-              placeholder="Paste token"
-              placeholderTextColor={C.dim2}
-            />
-            <Pressable style={[st.btn, busy && st.btnDisabled]} onPress={onVerify} disabled={busy}>
-              {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.btnTxt}>VERIFY EMAIL</Text>}
-            </Pressable>
-            <Pressable style={st.btnGhost} onPress={onResend}>
-              <Text style={[st.btnGhostTxt, st.link]}>Resend verification email</Text>
-            </Pressable>
-          </>
-        ) : null}
-
-        {(localErr || error) && (
-          <View style={st.errorBox}>
-            <Text style={st.errorTxt}>{localErr || error}</Text>
-          </View>
-        )}
-        {msg ? <Text style={{ color: C.green, marginTop: 12, fontSize: 12 }}>{msg}</Text> : null}
-      </View>
+      {!user?.emailVerified ? (
+        <>
+          <AuthField
+            label="Verification code"
+            icon="key"
+            value={token}
+            onChangeText={setToken}
+            autoCapitalize="none"
+            autoCorrect={false}
+            placeholder="Paste code"
+          />
+          <AuthNotice>{localErr || error}</AuthNotice>
+          <AuthNotice tone="ok">{msg}</AuthNotice>
+          <AuthButton title="Verify email" onPress={onVerify} busy={busy} />
+          <AuthOutlineButton title="Send the email again" icon="mail" onPress={onResend} />
+        </>
+      ) : null}
     </AuthShell>
   );
 }

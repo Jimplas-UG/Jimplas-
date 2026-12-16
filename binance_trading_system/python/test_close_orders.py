@@ -91,6 +91,57 @@ def test_hedge_close_no_reduce_only() -> None:
     print("OK hedge close uses positionSide only")
 
 
+def test_close_goes_out_during_weight_pause_after_restart() -> None:
+    """Dec 14: restart + weight pause = lot rules not cached, and the user's close was refused."""
+    import time as _t
+
+    for info_ok in (True, False):
+        c = BinanceConnector()
+        c.cfg.paper = False
+        c.cfg.api_key, c.cfg.api_secret = "k", "s"
+        c._all_specs_cache = {}
+        c._hedge_mode = None
+        c._weight_pause_left = lambda: 49.0
+        c.rest_cooling_left = lambda: 0.0
+        c.rest_ban_left = lambda: 0.0
+        c.realized_pnl_for_order = lambda *_a, **_k: (-1.0, 0.1)
+        live = {"qty": 5065.0}
+        orders: list[dict] = []
+
+        def transport(method, path, params=None, **kw):
+            params = dict(params or {})
+            c._raise_if_weight_cooling(bool(kw.get("signed")), method=method, path=path, params=params,
+                                       bypass_rest_cool=bool(kw.get("bypass_rest_cool")))
+            if path.endswith("/exchangeInfo"):
+                if not info_ok:
+                    raise RuntimeError("exchangeInfo down")
+                return {"symbols": [{"symbol": "SKYAIUSDT", "status": "TRADING", "filters": [
+                    {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1", "maxQty": "1000000"}]}]}
+            if path.endswith("/positionSide/dual"):
+                return {"dualSidePosition": True}
+            if "positionRisk" in path:
+                return [{"symbol": "SKYAIUSDT", "positionAmt": str(-live["qty"]), "positionSide": "SHORT",
+                         "entryPrice": "0.04933", "leverage": "5"}]
+            if path == "/fapi/v1/order" and method == "POST":
+                orders.append(params)
+                live["qty"] = 0.0
+                return {"orderId": 7, "status": "FILLED", "avgPrice": "0.05", "executedQty": str(params["quantity"])}
+            return {}
+
+        c._request = transport
+        c._request_keepalive = transport
+        try:
+            c._raise_if_weight_cooling(False, method="GET", path="/fapi/v1/exchangeInfo")
+            raise AssertionError("the pause must still hold outside a close")
+        except RuntimeError:
+            pass
+        r = c.close_position("SKYAIUSDT", None)
+        assert r["ok"] and len(orders) == 1, (info_ok, r)
+        assert float(orders[0]["quantity"]) == 5065.0 and orders[0]["positionSide"] == "SHORT", orders
+    assert BinanceConnector._close_spec_from_book([{"volume": 12.35}])["stepSize"] == 0.01
+    print("OK manual close goes out during a weight pause with no cached lot rules")
+
+
 def test_user_stream_fill_is_the_close_qty() -> None:
     """REST ack with executedQty 0 must not hide a fill the private stream already saw."""
     c = OneWayConnector()
@@ -459,6 +510,7 @@ def test_apply_symbol_positions_snapshot_clears_sticky() -> None:
 
 
 if __name__ == "__main__":
+    test_close_goes_out_during_weight_pause_after_restart()
     test_hedge_close_no_reduce_only()
     test_user_stream_fill_is_the_close_qty()
     test_flat_wallet_caps_inflated_available()

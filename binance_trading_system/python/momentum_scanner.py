@@ -73,6 +73,8 @@ RECONCILE_IDLE_MS = max(60_000, int(os.environ.get("SCANNER_RECONCILE_IDLE_MS", 
 # Do not short after the move is largely over (chasing a dump from peak).
 MAX_RETRACE_ENTRY_PCT = float(os.environ.get("SCANNER_MAX_RETRACE_ENTRY_PCT", "12.0"))
 SHORT_TP_PCT = float(os.environ.get("SCANNER_SHORT_TP_PCT", "2.5"))
+# One "skipped" line per coin per 15 min. At 30 s they were 99% of the log and rotated trades out of it.
+SKIP_LOG_EVERY_MS = 900_000
 TP_RESTORE_RETRY_S = float(os.environ.get("SCANNER_TP_RESTORE_RETRY_S", "300"))
 # Resting exchange stop at the INVALIDATION level (execution only — same 8% rule). The bot's own
 # 1-second check stays; the exchange order covers tick gaps and bot/server downtime.
@@ -1565,7 +1567,7 @@ class MomentumScanner:
             return True
         now_ms = int(time.time() * 1000)
         last = int(self._liquidity_skip_log_ms.get(coin.symbol) or 0)
-        if now_ms - last >= 30000:
+        if now_ms - last >= SKIP_LOG_EVERY_MS:
             self._liquidity_skip_log_ms[coin.symbol] = now_ms
             log.info(
                 "scanner liquidity skip %s vol24h=%.0f < min=%.0f",
@@ -1590,7 +1592,7 @@ class MomentumScanner:
             skip_log = {}
             self._band_skip_log_ms = skip_log
         last = int(skip_log.get(coin.symbol) or 0)
-        if now_ms - last >= 30000:
+        if now_ms - last >= SKIP_LOG_EVERY_MS:
             skip_log[coin.symbol] = now_ms
             log.info(
                 "scanner 24h-band skip %s pct24h=%.2f not in [%.1f, %.1f]",

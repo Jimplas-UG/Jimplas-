@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
 import { useBilshenzTheme } from '../../contexts/ThemeContext';
 import { PilotCard, PilotSectionTitle } from '../pilot/PilotUI';
@@ -168,7 +168,11 @@ function MarketTableHeader({ C }) {
   );
 }
 
-function MarketTableRow({ row, C }) {
+const ROW_KEYS = ['symbol', 'coin', 'status', 'pct1m', 'pct3m', 'pct5m', 'pct15m', 'pct24h', 'pctGain', 'volume24h'];
+/** Redraw a row only when something it shows changed. */
+const sameRow = (a, b) => a.C === b.C && ROW_KEYS.every((k) => a.row[k] === b.row[k]);
+
+const MarketTableRow = memo(function MarketTableRow({ row, C }) {
   const score = activityScore(row);
   return (
     <View
@@ -236,7 +240,7 @@ function MarketTableRow({ row, C }) {
       </Text>
     </View>
   );
-}
+}, sameRow);
 
 export default function TickScannerHome({
   rows,

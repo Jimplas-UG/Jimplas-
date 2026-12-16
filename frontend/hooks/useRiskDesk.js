@@ -113,18 +113,34 @@ export function useRiskDesk({
     updateConfig({ emergencyStop: false, pauseNewTrades: false, apiErrorStreak: 0 });
   }, [updateConfig]);
 
-  return {
-    config,
-    metrics,
-    hydrated,
-    updateConfig,
-    resetConfig,
-    checkExecution,
-    sizingEquity,
-    sizingRiskPct,
-    recordApiError,
-    clearApiErrors,
-    triggerEmergencyStop,
-    resumeTrading,
-  };
+  return useMemo(
+    () => ({
+      config,
+      metrics,
+      hydrated,
+      updateConfig,
+      resetConfig,
+      checkExecution,
+      sizingEquity,
+      sizingRiskPct,
+      recordApiError,
+      clearApiErrors,
+      triggerEmergencyStop,
+      resumeTrading,
+    }),
+    [
+      config,
+      metrics,
+      hydrated,
+      updateConfig,
+      resetConfig,
+      checkExecution,
+      sizingEquity,
+      sizingRiskPct,
+      recordApiError,
+      clearApiErrors,
+      triggerEmergencyStop,
+      resumeTrading,
+    ],
+  );
 }

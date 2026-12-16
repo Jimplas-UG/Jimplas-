@@ -12,7 +12,7 @@ export default function AuthGate({ children }) {
 
   if (!hydrated) {
     return (
-      <View style={{ flex: 1, backgroundColor: C.appBg, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      <View style={{ flex: 1, backgroundColor: '#000000', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
         <ActivityIndicator size="large" color={C.goldL} />
         <Text style={{ color: C.dim, fontSize: 12, marginTop: 16, textAlign: 'center' }}>
           Loading…

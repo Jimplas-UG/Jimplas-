@@ -39,22 +39,34 @@ export function getUserAccessToken() {
 /* The server rejected this token on a Binance call. AuthContext listens: it refreshes, and signs out
    only when the refresh is rejected too (e.g. a login from an old server). */
 const rejectedListeners = new Set();
-let lastNotify = 0;
+let refreshing = null;
+let lastFailAt = 0;
 
+/** fn resolves true when a new token is in place. */
 export function onUserTokenRejected(fn) {
   rejectedListeners.add(fn);
   return () => rejectedListeners.delete(fn);
 }
 
-export function notifyUserTokenRejected() {
-  const now = Date.now();
-  if (now - lastNotify < 5000) return; // many parallel calls fail at once; react once
-  lastNotify = now;
-  rejectedListeners.forEach((fn) => {
-    try {
-      fn();
-    } catch {
-      /* ignore */
-    }
-  });
+/** Resolves true when the caller should send its request again with the current token. */
+export function refreshRejectedToken(usedToken) {
+  if (current && current !== usedToken) return Promise.resolve(true);
+  if (refreshing) return refreshing;
+  if (Date.now() - lastFailAt < 3000) return Promise.resolve(false);
+  refreshing = Promise.all(
+    [...rejectedListeners].map((fn) =>
+      Promise.resolve()
+        .then(fn)
+        .catch(() => false),
+    ),
+  )
+    .then((r) => {
+      const ok = r.some(Boolean);
+      if (!ok) lastFailAt = Date.now();
+      return ok;
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
 }

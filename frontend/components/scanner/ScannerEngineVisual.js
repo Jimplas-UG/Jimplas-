@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
@@ -48,7 +49,7 @@ function bubbleTone(row, hot) {
   return { ring: '#8B5CF6', glow: 'rgba(139,92,246,0.28)', text: '#DDD6FE' };
 }
 
-function CoinBubble({ symbol, row, layout, index, ready }) {
+const CoinBubble = memo(function CoinBubble({ symbol, row, layout, index, ready, active }) {
   const hot = bubbleHot(row);
   const tone = bubbleTone(row, hot);
   const scale = useSharedValue(0);
@@ -56,6 +57,7 @@ function CoinBubble({ symbol, row, layout, index, ready }) {
   const pulse = useSharedValue(1);
 
   useEffect(() => {
+    if (!active) return undefined;
     const popDelay = index * 90 + (ready ? 0 : 400);
     scale.value = withDelay(popDelay, withSpring(1, { damping: 11, stiffness: 140, mass: 0.7 }));
     ty.value = withDelay(
@@ -76,7 +78,11 @@ function CoinBubble({ symbol, row, layout, index, ready }) {
         true,
       );
     }
-  }, [hot, index, layout.drift, ready, pulse, scale, ty]);
+    return () => {
+      cancelAnimation(ty);
+      cancelAnimation(pulse);
+    };
+  }, [active, hot, index, layout.drift, ready, pulse, scale, ty]);
 
   const anim = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value * pulse.value }, { translateY: ty.value }],
@@ -118,9 +124,18 @@ function CoinBubble({ symbol, row, layout, index, ready }) {
       </View>
     </Animated.View>
   );
-}
+});
 
-function ScanField({ bubbles, ready, ms, activity }) {
+// Owns its clock, so only this small field redraws on it — not the whole card.
+function ScanField({ bubbles, ready, pulse, active }) {
+  const [ms, setTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    const id = setInterval(() => setTick(Date.now()), 400);
+    return () => clearInterval(id);
+  }, [active]);
+  const breathe = 0.5 + ((Math.sin((ms / 1200) * Math.PI * 2) + 1) / 2) * 0.5;
+  const activity = Math.min(1, Math.max(0.15, pulse * breathe));
   const sweep = (ms / 2400) % 1;
   const ringPulse = 0.35 + activity * 0.45;
 
@@ -201,7 +216,7 @@ function ScanField({ bubbles, ready, ms, activity }) {
       </View>
 
       {bubbles.map((b, i) => (
-        <CoinBubble key={`${b.symbol}-${i}`} symbol={b.symbol} row={b.row} layout={b.layout} index={i} ready={ready} />
+        <CoinBubble key={i} symbol={b.symbol} row={b.row} layout={b.layout} index={i} ready={ready} active={active} />
       ))}
 
       <View style={st.fieldScan} pointerEvents="none">
@@ -231,17 +246,6 @@ export default function ScannerEngineVisual({
   active = true,
 }) {
   const { colors: C } = useBilshenzTheme();
-  const [tick, setTick] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!active) return undefined;
-    const id = setInterval(() => setTick(Date.now()), 250);
-    return () => clearInterval(id);
-  }, [active]);
-
-  const ms = tick;
-  const breathe = 0.5 + ((Math.sin((ms / 1200) * Math.PI * 2) + 1) / 2) * 0.5;
-  const activity = Math.min(1, Math.max(0.15, pulse * breathe));
 
   const statusLabel = !connected ? 'Link required' : !ready ? 'Indexing' : execOn ? 'Hunting' : 'Env halt';
   const statusOk = connected && ready && execOn;
@@ -267,7 +271,7 @@ export default function ScannerEngineVisual({
   return (
     <View style={[st.wrap, { backgroundColor: '#070A12', borderColor: 'rgba(56,189,248,0.22)' }]}>
       <View style={st.row}>
-        <ScanField bubbles={bubbles} ready={ready} ms={ms} activity={activity} />
+        <ScanField bubbles={bubbles} ready={ready} pulse={pulse} active={active} />
 
         <View style={st.copy}>
           <Text style={st.eyebrow}>ENTRY SCANNER · LIVE SEARCH</Text>

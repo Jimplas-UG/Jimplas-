@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchScannerSnapshot, subscribeScannerStream } from '../broker/binanceScannerApi';
 
 const CACHE_KEY = '@bilshenz_v1/scannerSnapshotCache';
 const CACHE_TTL_MS = 90_000;
+/** Snapshots arrive every second; writing each one to phone storage slowed the whole app down. */
+const CACHE_WRITE_MS = 30_000;
+let lastCacheWriteAt = 0;
 const WS_STALE_MS = 2500;
 const REST_POLL_MS = 2000;
 
@@ -35,7 +38,8 @@ async function readSnapshotCache() {
 }
 
 async function writeSnapshotCache(payload) {
-  if (!payload?.rows?.length) return;
+  if (!payload?.rows?.length || Date.now() - lastCacheWriteAt < CACHE_WRITE_MS) return;
+  lastCacheWriteAt = Date.now();
   try {
     await AsyncStorage.setItem(
       CACHE_KEY,
@@ -84,10 +88,8 @@ export function useTickScanner(baseUrl, { enabled = true, sessionEpoch = 0, conn
   const apply = useCallback((payload) => {
     if (!payload) return;
     if (pauseUiRef.current) {
+      // No state here: the scanner lives at the app root, so one update redraws every tab.
       pendingRef.current = payload;
-      // Keep compact meta fresh for status strips without rewriting the full market table.
-      if (payload.scanner) setScannerMeta(payload.scanner);
-      if (payload.ts) setLastTs(payload.ts);
       return;
     }
     applyNow(payload);
@@ -171,5 +173,8 @@ export function useTickScanner(baseUrl, { enabled = true, sessionEpoch = 0, conn
     return undefined;
   }, [baseUrl, connected, enabled, sessionEpoch, refresh]);
 
-  return { rows, signals, blocks, executionEvents, ready, error, scannerMeta, lastTs, refresh };
+  return useMemo(
+    () => ({ rows, signals, blocks, executionEvents, ready, error, scannerMeta, lastTs, refresh }),
+    [rows, signals, blocks, executionEvents, ready, error, scannerMeta, lastTs, refresh],
+  );
 }

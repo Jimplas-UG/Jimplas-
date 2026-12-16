@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useBilshenzTheme } from '../contexts/ThemeContext';
 import { fetchBinanceTradeCalendar } from '../broker/binanceFuturesApi';
@@ -77,6 +77,11 @@ export default function TradeResultsCalendar({
 
   const [calendarMeta, setCalendarMeta] = useState({ tz: '', since: '', source: '' });
 
+  // Read through a ref: the deals array is new on every poll, and as a dependency it re-downloaded
+  // the 120-day calendar each time even when nothing had traded.
+  const dealsRef = useRef(brokerDeals);
+  dealsRef.current = brokerDeals;
+
   const dealsSignature = useMemo(() => {
     if (!brokerDeals?.length) return '0';
     const last = brokerDeals[0];
@@ -97,7 +102,7 @@ export default function TradeResultsCalendar({
   useEffect(() => {
     if (!active) return undefined;
     if (!brokerConnected || !binanceBaseUrl?.trim()) {
-      if (brokerDeals?.length) applyLocalDays(brokerDeals);
+      if (dealsRef.current?.length) applyLocalDays(dealsRef.current);
       return undefined;
     }
 
@@ -124,8 +129,8 @@ export default function TradeResultsCalendar({
         }
         // Failed/empty fetch — keep the last income calendar. Deals are a partial tail.
         setServerDays((prev) => {
-          if (prev.length || !brokerDeals?.length) return prev;
-          return aggregateDealsToDays(brokerDeals);
+          if (prev.length || !dealsRef.current?.length) return prev;
+          return aggregateDealsToDays(dealsRef.current);
         });
       } finally {
         if (!cancelled) setLoading(false);
@@ -135,7 +140,7 @@ export default function TradeResultsCalendar({
     return () => {
       cancelled = true;
     };
-  }, [active, brokerConnected, binanceBaseUrl, dealsSignature, applyLocalDays, brokerDeals]);
+  }, [active, brokerConnected, binanceBaseUrl, dealsSignature, applyLocalDays]);
 
   const dayMap = useMemo(() => indexDaysByDate(serverDays), [serverDays]);
   const y = cursor.getFullYear();

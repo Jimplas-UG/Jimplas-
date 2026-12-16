@@ -30,7 +30,8 @@ export function attachBinanceWebSocketProxy(
   onUnauthorized: (socket: Socket) => void,
   resolveBase?: WsUpstreamBase,
 ): void {
-  const wss = new WebSocketServer({ noServer: true });
+  // Scanner snapshots are ~36 KB of JSON every second: compress them for phones (small ticks stay raw).
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: { threshold: 1024 } });
 
   server.on('upgrade', (req, socket, head) => {
     const host = req.headers.host ?? '127.0.0.1';

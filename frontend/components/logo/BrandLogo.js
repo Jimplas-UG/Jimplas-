@@ -5,15 +5,18 @@ import { Image, StyleSheet } from 'react-native';
 const BRAND_LOGO = require('../../assets/brand/bs-app-logo.png');
 
 /**
- * @param {{ size?: number, style?: object }} props
+ * @param {{ size?: number, style?: object, onReady?: () => void }} props  onReady: loaded, or failed to load
  */
-export default function BrandLogo({ size = 120, style }) {
+export default function BrandLogo({ size = 120, style, onReady }) {
   return (
     <Image
       source={BRAND_LOGO}
       style={[styles.img, { width: size, height: size }, style]}
       resizeMode="contain"
       accessibilityLabel="Bilshenz"
+      fadeDuration={0}
+      onLoad={onReady}
+      onError={onReady}
     />
   );
 }

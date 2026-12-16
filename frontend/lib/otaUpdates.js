@@ -1,8 +1,9 @@
 /**
  * Over-the-air updates from our own server (desk-api /v1/updates). New JS/UI published with
  * deploy/contabo/publish-update.sh reaches phones without a new APK:
- *  - on launch: check, download, restart into the new code (a second or two);
- *  - when the app returns to the foreground: same, at most every 10 minutes.
+ *  - on launch, and on return to the foreground (at most every 10 minutes): check and download;
+ *  - the new code starts the next time the app is opened from closed. Restarting in place cut the
+ *    screen to white while the user was looking at it, so the app never does that itself.
  * Native changes still need a new APK (RUNTIME_VERSION in app.config.js).
  */
 import { useEffect, useRef } from 'react';
@@ -19,18 +20,16 @@ function updatesModule() {
   }
 }
 
-export async function checkAndApplyUpdate() {
+export async function checkAndDownloadUpdate() {
   const Updates = updatesModule();
-  if (!Updates || __DEV__ || !Updates.isEnabled) return { applied: false, reason: 'disabled' };
+  if (!Updates || __DEV__ || !Updates.isEnabled) return { downloaded: false, reason: 'disabled' };
   try {
     const check = await Updates.checkForUpdateAsync();
-    if (!check.isAvailable) return { applied: false, reason: 'up_to_date' };
+    if (!check.isAvailable) return { downloaded: false, reason: 'up_to_date' };
     const fetched = await Updates.fetchUpdateAsync();
-    if (!fetched.isNew) return { applied: false, reason: 'not_new' };
-    await Updates.reloadAsync();
-    return { applied: true };
+    return fetched.isNew ? { downloaded: true } : { downloaded: false, reason: 'not_new' };
   } catch (e) {
-    return { applied: false, reason: e instanceof Error ? e.message : String(e) };
+    return { downloaded: false, reason: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -50,12 +49,12 @@ export function useOtaUpdates() {
   const lastCheck = useRef(0);
   useEffect(() => {
     lastCheck.current = Date.now();
-    void checkAndApplyUpdate();
+    void checkAndDownloadUpdate();
     const sub = AppState.addEventListener('change', (state) => {
       if (state !== 'active') return;
       if (Date.now() - lastCheck.current < FOREGROUND_CHECK_MS) return;
       lastCheck.current = Date.now();
-      void checkAndApplyUpdate();
+      void checkAndDownloadUpdate();
     });
     return () => sub.remove();
   }, []);

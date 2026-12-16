@@ -14,17 +14,16 @@ const { width: SCREEN_W } = Dimensions.get('window');
 const LOGO_SIZE = Math.min(SCREEN_W * 0.52, 220);
 
 const HOLD_MS = 900;
-const FADE_IN_MS = 280;
 const FADE_OUT_MS = 480;
-export const BRAND_SPLASH_MAX_MS = HOLD_MS + FADE_IN_MS + FADE_OUT_MS + 200;
+export const BRAND_SPLASH_MAX_MS = HOLD_MS + FADE_OUT_MS + 480;
 
 /**
- * Lightweight opening: show the shared gold BS logo, then fade into the home tab.
+ * Lightweight opening: the shared gold BS logo, already visible because it takes over from the same
+ * logo on the native splash, then a fade into the home tab.
  * Safe for release APKs (no heavy cinematic timeline).
  */
-export default function BrandLogoSplash({ onComplete }) {
-  const fade = useSharedValue(0);
-  const scale = useSharedValue(0.92);
+export default function BrandLogoSplash({ onComplete, onLogoReady }) {
+  const fade = useSharedValue(1);
   const onCompleteRef = useRef(onComplete);
   onCompleteRef.current = onComplete;
 
@@ -33,8 +32,6 @@ export default function BrandLogoSplash({ onComplete }) {
   }, []);
 
   useEffect(() => {
-    fade.value = withTiming(1, { duration: FADE_IN_MS, easing: Easing.out(Easing.cubic) });
-    scale.value = withTiming(1, { duration: FADE_IN_MS + 120, easing: Easing.out(Easing.cubic) });
     const hold = setTimeout(() => {
       fade.value = withTiming(0, { duration: FADE_OUT_MS, easing: Easing.inOut(Easing.cubic) }, (done) => {
         if (done) runOnJS(finish)();
@@ -45,16 +42,15 @@ export default function BrandLogoSplash({ onComplete }) {
       clearTimeout(hold);
       clearTimeout(cap);
     };
-  }, [fade, scale, finish]);
+  }, [fade, finish]);
 
   const rootStyle = useAnimatedStyle(() => ({
     opacity: fade.value,
-    transform: [{ scale: scale.value }],
   }));
 
   return (
     <AnimatedView style={[styles.root, rootStyle]}>
-      <BrandLogo size={LOGO_SIZE} />
+      <BrandLogo size={LOGO_SIZE} onReady={onLogoReady} />
     </AnimatedView>
   );
 }

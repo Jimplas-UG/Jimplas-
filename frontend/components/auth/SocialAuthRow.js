@@ -1,11 +1,10 @@
-import React, { useMemo } from 'react';
-import { ActivityIndicator, Platform, Pressable, Text, View } from 'react-native';
+import React from 'react';
+import { Platform, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { makeRedirectUri } from 'expo-auth-session';
 import { safeConstantsExtraKey } from '../../lib/expoConstantsSafe';
 import { useAuth } from '../../contexts/AuthContext';
-import { useBilshenzTheme } from '../../contexts/ThemeContext';
-import { createAuthStyles } from '../../theme/authStyles';
+import { AuthOutlineButton } from './AuthUI';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -14,8 +13,6 @@ function extra(key) {
 }
 
 export default function SocialAuthRow({ onError }) {
-  const { colors: C } = useBilshenzTheme();
-  const st = useMemo(() => createAuthStyles(C), [C]);
   const { loginGoogle, loginApple, busy } = useAuth();
   const googleClientId =
     process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID?.trim() || extra('googleClientId') || '';
@@ -88,16 +85,15 @@ export default function SocialAuthRow({ onError }) {
     }
   };
 
+  // A provider with no client ID can only show an error, so it is left out until it is configured.
+  const showGoogle = !!googleClientId;
+  const showApple = Platform.OS === 'ios' && !!appleClientId;
+  if (!showGoogle && !showApple) return null;
+
   return (
-    <View style={st.socialRow}>
-      <Pressable style={st.socialBtn} onPress={onGoogle} disabled={busy}>
-        {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.socialTxt}>Google</Text>}
-      </Pressable>
-      {Platform.OS === 'ios' ? (
-        <Pressable style={st.socialBtn} onPress={onApple} disabled={busy}>
-          <Text style={st.socialTxt}>Apple</Text>
-        </Pressable>
-      ) : null}
+    <View>
+      {showGoogle ? <AuthOutlineButton title="Continue with Google" onPress={onGoogle} disabled={busy} /> : null}
+      {showApple ? <AuthOutlineButton title="Continue with Apple" onPress={onApple} disabled={busy} /> : null}
     </View>
   );
 }

@@ -1,7 +1,7 @@
 import '@expo/metro-runtime';
 import 'react-native-reanimated';
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Platform, ScrollView, Text, View } from 'react-native';
+import { Platform, ScrollView, Text, View } from 'react-native';
 import { registerRootComponent } from 'expo';
 import { hideBootSplash, initBootSplash } from './lib/bootSplash';
 
@@ -49,8 +49,8 @@ function Bootstrap() {
         }
         const mod = await import('./AppBootstrap');
         if (!cancelled) {
+          // The splash stays up until the app's first frame is drawn (App.js / AppOpeningSplash hide it).
           setAppRoot(() => mod.default);
-          hideBootSplash('bootstrap-ready');
         }
       } catch (e) {
         if (cancelled) return;
@@ -70,15 +70,13 @@ function Bootstrap() {
     };
   }, []);
 
-  if (err) return <StartupError err={err} />;
-  if (!AppRoot) {
-    return (
-      <View style={{ flex: 1, backgroundColor: '#0A0E17', alignItems: 'center', justifyContent: 'center' }}>
-        <ActivityIndicator size="large" color="#7C6CF0" />
-      </View>
-    );
-  }
-  return <AppRoot />;
+  // One black view that never unmounts: the Android window behind it is white, so any empty frame
+  // while the app swaps in would otherwise flash white.
+  return (
+    <View style={{ flex: 1, backgroundColor: '#000000' }}>
+      {err ? <StartupError err={err} /> : AppRoot ? <AppRoot /> : null}
+    </View>
+  );
 }
 
 registerRootComponent(Bootstrap);

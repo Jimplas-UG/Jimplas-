@@ -1,8 +1,14 @@
 import React, { startTransition, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
-import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  initialWindowMetrics,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { hideBootSplash } from './lib/bootSplash';
 import { shouldPlayOpening } from './lib/devPreview';
+import AppOpeningSplash from './components/AppOpeningSplash';
 import BootFallback from './components/BootFallback';
 import BilshenzHeader from './components/BilshenzHeader';
 import EmailVerificationBanner from './components/auth/EmailVerificationBanner';
@@ -20,9 +26,6 @@ import { DevPreviewProvider } from './contexts/DevPreviewContext';
 import { useTickScanner } from './hooks/useTickScanner';
 import { useDeskSession } from './hooks/useDeskSession';
 import { useOtaUpdates } from './lib/otaUpdates';
-
-// Opening splash stays lazy — not on the tab path.
-const AppOpeningSplash = React.lazy(() => import('./components/AppOpeningSplash'));
 
 function AppContent() {
   const { colors: C, styles } = useBilshenzTheme();
@@ -100,10 +103,6 @@ function AppContent() {
     }),
     [tab],
   );
-
-  useEffect(() => {
-    hideBootSplash('app-content-ready');
-  }, []);
 
   return (
     <SafeAreaView style={[styles.safeRoot, { backgroundColor: C.appBg }]} edges={['top', 'left', 'right']}>
@@ -202,8 +201,14 @@ export default function App() {
   const [showOpening, setShowOpening] = useState(() => shouldPlayOpening());
   useOtaUpdates();
 
+  // With the opening logo, AppOpeningSplash hides the native splash once the logo is on screen.
+  useEffect(() => {
+    if (!showOpening) hideBootSplash('app-ready');
+  }, [showOpening]);
+
+  // initialMetrics: without it the provider renders nothing until it has measured the screen.
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics} style={{ backgroundColor: '#000000' }}>
       <ThemeProvider>
         <AuthProvider>
           <DevPreviewProvider>
@@ -212,9 +217,7 @@ export default function App() {
                 <AppRoot />
               </AuthGate>
               {showOpening ? (
-                <React.Suspense fallback={null}>
-                  <AppOpeningSplash onComplete={() => setShowOpening(false)} />
-                </React.Suspense>
+                <AppOpeningSplash onComplete={() => setShowOpening(false)} />
               ) : null}
             </BinanceBridgeProvider>
           </DevPreviewProvider>

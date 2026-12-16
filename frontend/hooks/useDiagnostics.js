@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchBinanceDiagnostics } from '../broker/binanceFuturesApi';
 
 const FAST_RETRY_MS = 2500;
+/** Last answer, so the panel opens filled in instead of blank. */
+let lastDiagnostics = null;
 
 function streamsUp(d) {
   return !!(
@@ -12,7 +14,7 @@ function streamsUp(d) {
 
 /** Live VPS/Binance diagnostics. Re-checks every 2.5 s until streams are up, then slow interval. */
 export function useDiagnostics(baseUrl, { enabled = true, intervalMs = 12000 } = {}) {
-  const [data, setData] = useState(null);
+  const [data, setData] = useState(lastDiagnostics);
   const [loading, setLoading] = useState(false);
   const mounted = useRef(true);
 
@@ -21,6 +23,7 @@ export function useDiagnostics(baseUrl, { enabled = true, intervalMs = 12000 } =
     setLoading(true);
     try {
       const j = await fetchBinanceDiagnostics(baseUrl);
+      if (j?.ok) lastDiagnostics = j;
       if (mounted.current) setData(j);
     } finally {
       if (mounted.current) setLoading(false);
@@ -38,6 +41,7 @@ export function useDiagnostics(baseUrl, { enabled = true, intervalMs = 12000 } =
       setLoading(true);
       try {
         j = await fetchBinanceDiagnostics(baseUrl, 6000);
+        if (j?.ok) lastDiagnostics = j;
         if (mounted.current && !stopped) setData(j);
       } finally {
         if (mounted.current) setLoading(false);

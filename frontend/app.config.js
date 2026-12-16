@@ -1,7 +1,9 @@
+const { withAndroidStyles, AndroidConfig } = require('expo/config-plugins');
+
 /** Expo config — production forces remote desk-api (strategy protection). */
 // Bump both on every APK you hand out: the phone shows the version, and the download file is named after it.
-const APP_VERSION = '1.6.0';
-const VERSION_CODE = 143;
+const APP_VERSION = '1.6.1';
+const VERSION_CODE = 144;
 // Over-the-air updates (served by desk-api /v1/updates). Bump RUNTIME_VERSION only when native code or
 // native packages change — then a new APK is needed. JS/UI changes ship with deploy/contabo/publish-update.sh.
 const RUNTIME_VERSION = '1.6-native-1';
@@ -13,6 +15,19 @@ const lanIp =
 
 function stripSlash(u) {
   return String(u || '').replace(/\/$/, '');
+}
+
+/** Black Android window: the default is white and flashes before the app's first frame and on a reload. */
+function withBlackWindow(config) {
+  return withAndroidStyles(config, (c) => {
+    c.modResults = AndroidConfig.Styles.assignStylesValue(c.modResults, {
+      add: true,
+      parent: AndroidConfig.Styles.getAppThemeGroup(),
+      name: 'android:windowBackground',
+      value: '@color/splashscreen_background',
+    });
+    return c;
+  });
 }
 
 module.exports = ({ config }) => {
@@ -61,14 +76,14 @@ module.exports = ({ config }) => {
     ]);
   }
 
-  return {
+  return withBlackWindow({
     ...config,
     version: APP_VERSION,
     runtimeVersion: RUNTIME_VERSION,
     updates: {
       enabled: true,
       url: `${deskApiUrl}/v1/updates/manifest`,
-      // Load straight away; the app checks for an update itself and restarts into it (App.js).
+      // Load straight away; a downloaded update starts on the next open (lib/otaUpdates.js).
       checkAutomatically: 'ON_LOAD',
       fallbackToCacheTimeout: 0,
     },
@@ -87,5 +102,5 @@ module.exports = ({ config }) => {
       },
     },
     extra,
-  };
+  });
 };

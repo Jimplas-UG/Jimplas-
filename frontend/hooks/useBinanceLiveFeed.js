@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { dealFillKey } from '../lib/dealRows';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildBundleFromM30Bars } from '../lib/marketBundle';
@@ -782,7 +782,8 @@ export function useBinanceLiveFeed({
       const tk = await fetchBinanceTick(baseUrl, symRef.current);
       if (!cancelled) {
         applyTickState(tk, tickSetters);
-        const mid = tk?.bid != null && tk?.ask != null ? (Number(tk.bid) + Number(tk.ask)) / 2 : Number(tk?.price);
+        // Binance mark (PnL price) when the bridge streams it; mid only as fallback.
+        const mid = Number(tk?.mark) > 0 ? Number(tk.mark) : tk?.bid != null && tk?.ask != null ? (Number(tk.bid) + Number(tk.ask)) / 2 : Number(tk?.price);
         if (mid > 0) applyLiveMarkToPositions(mid, tk?.symbol || symRef.current);
       }
     };
@@ -793,13 +794,14 @@ export function useBinanceLiveFeed({
       (tk) => {
         if (cancelled) return;
         lastWsAt = Date.now();
-        // Throttle UI tick renders on Profile — keep WS connected underneath.
-        if (pauseFeedUiRef.current) {
-          if (Date.now() - lastTickUiAtRef.current < 1000) return;
-          lastTickUiAtRef.current = Date.now();
-        }
+        // Ticks come many times a second and each one redraws from the app root: once a second is
+        // enough on Trade/Risk, and other tabs do not show this price.
+        const gap = pauseFeedUiRef.current ? 5000 : 1000;
+        if (Date.now() - lastTickUiAtRef.current < gap) return;
+        lastTickUiAtRef.current = Date.now();
         applyTickState(tk, tickSetters);
-        const mid = tk?.bid != null && tk?.ask != null ? (Number(tk.bid) + Number(tk.ask)) / 2 : Number(tk?.price);
+        // Binance mark (PnL price) when the bridge streams it; mid only as fallback.
+        const mid = Number(tk?.mark) > 0 ? Number(tk.mark) : tk?.bid != null && tk?.ask != null ? (Number(tk.bid) + Number(tk.ask)) / 2 : Number(tk?.price);
         if (mid > 0) applyLiveMarkToPositions(mid, tk?.symbol || symRef.current);
       },
       {
@@ -832,26 +834,48 @@ export function useBinanceLiveFeed({
     };
   }, [quotesActive, pollTicks, baseUrl, reloadNonce, applyLiveMarkToPositions]);
 
-  return {
-    price,
-    bid,
-    ask,
-    spreadPips,
-    dxy: null,
-    us10y: null,
-    account,
-    marketBundle,
-    resolvedSymbol,
-    brokerDeals,
-    positions,
-    positionsStale,
-    positionsCoolS,
-    feedError,
-    feedReady,
-    symbolSpec,
-    refreshFeed,
-    refreshBrokerSnapshot,
-    refreshAfterClose,
-    applyOptimisticClose,
-  };
+  return useMemo(
+    () => ({
+      price,
+      bid,
+      ask,
+      spreadPips,
+      dxy: null,
+      us10y: null,
+      account,
+      marketBundle,
+      resolvedSymbol,
+      brokerDeals,
+      positions,
+      positionsStale,
+      positionsCoolS,
+      feedError,
+      feedReady,
+      symbolSpec,
+      refreshFeed,
+      refreshBrokerSnapshot,
+      refreshAfterClose,
+      applyOptimisticClose,
+    }),
+    [
+      price,
+      bid,
+      ask,
+      spreadPips,
+      account,
+      marketBundle,
+      resolvedSymbol,
+      brokerDeals,
+      positions,
+      positionsStale,
+      positionsCoolS,
+      feedError,
+      feedReady,
+      symbolSpec,
+      refreshFeed,
+      refreshBrokerSnapshot,
+      refreshAfterClose,
+      applyOptimisticClose,
+    ],
+  );
 }

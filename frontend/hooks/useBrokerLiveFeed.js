@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { getBrokerMode, defaultSymbolForBroker } from '../lib/brokerMode';
 import { useBinanceBridge } from '../contexts/BinanceBridgeContext';
 import { useBinanceLiveFeed } from './useBinanceLiveFeed';
@@ -27,5 +28,6 @@ export function useBrokerLiveFeed({
     pauseFeedUi,
     onBridgeUrlResolved: setBaseUrl,
   });
-  return { ...feed, brokerMode: getBrokerMode(), isBinance: true };
+  const brokerMode = getBrokerMode();
+  return useMemo(() => ({ ...feed, brokerMode, isBinance: true }), [feed, brokerMode]);
 }

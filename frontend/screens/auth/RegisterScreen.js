@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
-import { useBilshenzTheme } from '../../contexts/ThemeContext';
-import { createAuthStyles } from '../../theme/authStyles';
 import AuthShell from '../../components/auth/AuthShell';
-import PasswordField from '../../components/auth/PasswordField';
+import {
+  AuthButton,
+  AuthCheck,
+  AuthField,
+  AuthHeading,
+  AuthNotice,
+  AuthPassword,
+  AuthSwitch,
+} from '../../components/auth/AuthUI';
 import SocialAuthRow from '../../components/auth/SocialAuthRow';
 
 export default function RegisterScreen({ onLogin }) {
-  const { colors: C } = useBilshenzTheme();
-  const st = useMemo(() => createAuthStyles(C), [C]);
   const { register, busy, error, setError } = useAuth();
 
   const [fullName, setFullName] = useState('');
@@ -52,90 +55,65 @@ export default function RegisterScreen({ onLogin }) {
   };
 
   return (
-    <AuthShell>
-      <View style={st.card}>
-        <Text style={st.title}>Create account</Text>
-        <Text style={st.subtitle}>Create your login, then connect your own Binance Futures API. Other traders cannot see your book.</Text>
+    <AuthShell compact>
+      <AuthHeading title="Create your account">
+        Then connect your own Binance Futures API. Other traders cannot see your book.
+      </AuthHeading>
 
-        <Text style={st.label}>Full name</Text>
-        <TextInput
-          style={st.input}
-          value={fullName}
-          onChangeText={setFullName}
-          placeholder="John Doe"
-          placeholderTextColor={C.dim2}
-        />
+      <AuthField
+        label="Full name"
+        icon="user"
+        value={fullName}
+        onChangeText={setFullName}
+        autoComplete="name"
+        placeholder="Your name"
+      />
+      <AuthField
+        label="Email"
+        icon="mail"
+        value={email}
+        onChangeText={setEmail}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="email"
+        keyboardType="email-address"
+        placeholder="you@example.com"
+      />
+      <AuthField
+        label="Phone (optional)"
+        icon="phone"
+        value={phone}
+        onChangeText={setPhone}
+        autoComplete="tel"
+        keyboardType="phone-pad"
+        placeholder="+1 555 000 0000"
+      />
+      <AuthPassword
+        value={password}
+        onChangeText={setPassword}
+        autoComplete="new-password"
+        placeholder="At least 8 characters"
+        showStrength
+      />
+      <AuthPassword
+        label="Confirm password"
+        value={confirmPassword}
+        onChangeText={setConfirmPassword}
+        autoComplete="new-password"
+        placeholder="Repeat password"
+      />
 
-        <Text style={st.label}>Email</Text>
-        <TextInput
-          style={st.input}
-          value={email}
-          onChangeText={setEmail}
-          autoCapitalize="none"
-          keyboardType="email-address"
-          placeholder="you@firm.com"
-          placeholderTextColor={C.dim2}
-        />
+      <AuthCheck checked={terms} onPress={() => setTerms((v) => !v)}>
+        I agree to the Terms & Conditions and Privacy Policy.
+      </AuthCheck>
 
-        <Text style={st.label}>Phone (optional)</Text>
-        <TextInput
-          style={st.input}
-          value={phone}
-          onChangeText={setPhone}
-          keyboardType="phone-pad"
-          placeholder="+1 555 000 0000"
-          placeholderTextColor={C.dim2}
-        />
+      <AuthNotice>{showErr}</AuthNotice>
+      <AuthNotice tone="info">{notice}</AuthNotice>
+      <AuthButton title="Create account" onPress={onSubmit} busy={busy} disabled={!terms} />
 
-        <PasswordField value={password} onChangeText={setPassword} placeholder="Min 8 chars" showStrength />
-        <PasswordField
-          label="Confirm password"
-          value={confirmPassword}
-          onChangeText={setConfirmPassword}
-          placeholder="Repeat password"
-        />
+      <SocialAuthRow onError={setLocalErr} />
 
-        <Pressable style={st.checkRow} onPress={() => setTerms((v) => !v)}>
-          <View style={[st.checkBox, terms && st.checkBoxOn]}>
-            {terms ? <Text style={{ color: C.goldL, fontSize: 12 }}>✓</Text> : null}
-          </View>
-          <Text style={{ color: C.dim, fontSize: 12, flex: 1, lineHeight: 18 }}>
-            I agree to the Terms & Conditions and Privacy Policy.
-          </Text>
-        </Pressable>
-
-        <Pressable style={[st.btn, (busy || !terms) && st.btnDisabled]} onPress={onSubmit} disabled={busy || !terms}>
-          {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.btnTxt}>CREATE ACCOUNT</Text>}
-        </Pressable>
-
-        {showErr ? (
-          <View style={st.errorBox}>
-            <Text style={st.errorTxt}>{showErr}</Text>
-          </View>
-        ) : null}
-
-        {notice ? (
-          <View style={[st.errorBox, { borderColor: 'rgba(255,179,0,0.35)', backgroundColor: 'rgba(255,179,0,0.08)' }]}>
-            <Text style={[st.errorTxt, { color: C.amber }]}>{notice}</Text>
-          </View>
-        ) : null}
-
-        <View style={st.divider}>
-          <View style={st.dividerLine} />
-          <Text style={st.dividerTxt}>OR</Text>
-          <View style={st.dividerLine} />
-        </View>
-
-        <SocialAuthRow onError={setLocalErr} />
-      </View>
-
-      <View style={st.footer}>
-        <Pressable onPress={onLogin}>
-          <Text style={st.btnGhostTxt}>
-            Already have an account? <Text style={st.link}>Sign in</Text>
-          </Text>
-        </Pressable>
-      </View>
+      <AuthSwitch text="Already have an account?" action="Sign in" onPress={onLogin} />
     </AuthShell>
   );
 }

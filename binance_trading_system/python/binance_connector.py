@@ -721,6 +721,10 @@ class BinanceConnector:
                     return
                 if close_symbol and close_path in ("/fapi/v1/openOrders", "/fapi/v1/openAlgoOrders"):
                     return
+                # Lot size + hedge mode are needed to build the close order. After a restart neither
+                # is cached yet, so a pause here refused the user's close before it was ever sent.
+                if close_path in ("/fapi/v1/exchangeInfo", "/fapi/v1/positionSide/dual"):
+                    return
             left = self._weight_pause_left()
             projected = float(getattr(self, "_local_weight", 0.0) or 0.0)
             if left <= 0 and projected < REST_WEIGHT_SOFT_LIMIT:
@@ -1065,9 +1069,10 @@ class BinanceConnector:
                 return self._all_specs_cache
             if self.rest_cooling_left() > 0.25:
                 self._raise_if_rest_cooling()
-            raise RuntimeError(
-                f"Binance REST cooling (weight) {self._weight_pause_left():.0f}s left"
-            )
+            if not self._in_close_path():
+                raise RuntimeError(
+                    f"Binance REST cooling (weight) {self._weight_pause_left():.0f}s left"
+                )
         data = self._request("GET", "/fapi/v1/exchangeInfo", timeout=45.0)
         cache: dict[str, dict[str, Any]] = {}
         for s in data.get("symbols", []):
@@ -1659,15 +1664,9 @@ class BinanceConnector:
 
     def symbol_spec(self, symbol: str | None = None, pip_size: float | None = None) -> dict[str, Any]:
         sym = (symbol or self.cfg.symbol).upper()
-        if sym != self.cfg.symbol.upper():
-            old = self.cfg.symbol
-            self.cfg.symbol = sym
-            self._symbol_info = None
-            info = self.exchange_info(force=True)
-            self.cfg.symbol = old
-            self._symbol_info = None
-        else:
-            info = self.exchange_info()
+        # Shared cache: this used to download all of exchangeInfo (~1.3 s) on every app start, and
+        # swapped cfg.symbol while other threads were reading it.
+        info = self.get_symbol_spec(sym)
         pip = pip_size if pip_size and pip_size > 0 else self.cfg.pip_size
         tick = info["tickSize"]
         return {
@@ -4254,6 +4253,18 @@ class BinanceConnector:
             return sticky
         return out
 
+    @staticmethod
+    def _close_spec_from_book(positions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Lot step taken from the live position sizes (finest one), no size cap."""
+        from decimal import Decimal
+
+        places = 0
+        for p in positions:
+            exp = Decimal(str(p.get("volume") or 0)).normalize().as_tuple().exponent
+            places = max(places, -int(exp))
+        step = float(Decimal(1).scaleb(-places))
+        return {"stepSize": step, "minQty": step, "maxQty": 0, "marketMaxQty": 0}
+
     def close_position(self, symbol: str | None = None, volume: float | None = None) -> dict[str, Any]:
         import time as _time
 
@@ -4296,7 +4307,12 @@ class BinanceConnector:
         except Exception as e:
             log.warning("close_position cancel orders %s: %s", sym, e)
 
-        info = self.get_symbol_spec(sym)
+        try:
+            info = self.get_symbol_spec(sym)
+        except Exception as e:  # noqa: BLE001
+            # The open size is already a valid order size: close with its own precision, never refuse.
+            log.warning("close_position %s lot rules unavailable (%s) — using position size", sym, e)
+            info = self._close_spec_from_book(positions)
         closed: list[dict[str, Any]] = []
         errors: list[dict[str, str]] = []
         t0 = _time.perf_counter()

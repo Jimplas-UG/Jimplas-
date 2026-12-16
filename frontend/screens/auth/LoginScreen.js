@@ -1,16 +1,26 @@
-import React, { useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
+import React, { useRef, useState } from 'react';
+import { Alert } from 'react-native';
 import { useAuth } from '../../contexts/AuthContext';
-import { useBilshenzTheme } from '../../contexts/ThemeContext';
 import { apiSendPhoneOtp, apiSendEmailOtp, friendlyAuthError } from '../../lib/authApi';
-import { createAuthStyles } from '../../theme/authStyles';
 import AuthShell from '../../components/auth/AuthShell';
-import PasswordField from '../../components/auth/PasswordField';
+import {
+  AuthButton,
+  AuthField,
+  AuthHeading,
+  AuthLink,
+  AuthNotice,
+  AuthOutlineButton,
+  AuthPassword,
+  AuthSegment,
+  AuthSwitch,
+} from '../../components/auth/AuthUI';
 import SocialAuthRow from '../../components/auth/SocialAuthRow';
 
+// The server has no SMS provider yet, so phone codes are never delivered. Turn on once one is connected.
+const PHONE_OTP = process.env.EXPO_PUBLIC_PHONE_OTP === '1';
+
 export default function LoginScreen({ onRegister, onForgot, onOtp }) {
-  const { colors: C } = useBilshenzTheme();
-  const st = useMemo(() => createAuthStyles(C), [C]);
+  const passwordRef = useRef(null);
   const {
     loginEmail,
     loginWithBiometric,
@@ -34,6 +44,7 @@ export default function LoginScreen({ onRegister, onForgot, onOtp }) {
   const showErr = localErr || error;
 
   const onSubmitEmail = async () => {
+    if (busy) return;
     setLocalErr('');
     setError('');
     const res = await loginEmail(email.trim(), password);
@@ -82,111 +93,97 @@ export default function LoginScreen({ onRegister, onForgot, onOtp }) {
 
   return (
     <AuthShell>
-      <View style={st.card}>
-        <Text style={st.title}>Sign in</Text>
-        <Text style={st.subtitle}>Secure access to your institutional trading desk.</Text>
+      <AuthHeading title="Welcome back">Sign in to your trading desk.</AuthHeading>
 
-        <View style={st.row}>
-          {[
+      {PHONE_OTP ? (
+        <AuthSegment
+          value={mode}
+          onChange={(id) => {
+            setMode(id);
+            setOtpSent(false);
+            setLocalErr('');
+          }}
+          options={[
             { id: 'email', label: 'Email' },
-            { id: 'phone', label: 'Phone OTP' },
-          ].map((opt) => (
-            <Pressable
-              key={opt.id}
-              onPress={() => {
-                setMode(opt.id);
-                setOtpSent(false);
-                setLocalErr('');
-              }}
-              style={[st.chip, mode === opt.id && st.chipActive]}>
-              <Text style={[st.chipTxt, mode === opt.id && st.chipTxtActive]}>{opt.label}</Text>
-            </Pressable>
-          ))}
-        </View>
+            { id: 'phone', label: 'Phone' },
+          ]}
+        />
+      ) : null}
 
-        {mode === 'email' ? (
-          <>
-            <Text style={st.label}>Email</Text>
-            <TextInput
-              style={st.input}
-              value={email}
-              onChangeText={setEmail}
-              autoCapitalize="none"
-              keyboardType="email-address"
-              placeholder="you@firm.com"
-              placeholderTextColor={C.dim2}
+      {mode === 'email' ? (
+        <>
+          <AuthField
+            label="Email"
+            icon="mail"
+            value={email}
+            onChangeText={setEmail}
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="email"
+            textContentType="username"
+            keyboardType="email-address"
+            placeholder="you@example.com"
+            returnKeyType="next"
+            blurOnSubmit={false}
+            onSubmitEditing={() => passwordRef.current?.focus()}
+          />
+          <AuthPassword
+            ref={passwordRef}
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Your password"
+            autoComplete="current-password"
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={() => void onSubmitEmail()}
+            trailing={<AuthLink title="Forgot password?" onPress={onForgot} />}
+          />
+          <AuthNotice>{showErr}</AuthNotice>
+          <AuthButton title="Sign in" onPress={onSubmitEmail} busy={busy} />
+        </>
+      ) : (
+        <>
+          <AuthField
+            label="Phone"
+            icon="phone"
+            value={phone}
+            onChangeText={setPhone}
+            keyboardType="phone-pad"
+            autoComplete="tel"
+            placeholder="+1 555 000 0000"
+          />
+          {otpSent ? (
+            <AuthField
+              label="Verification code"
+              icon="key"
+              value={otp}
+              onChangeText={setOtp}
+              keyboardType="number-pad"
+              placeholder="6-digit code"
+              maxLength={6}
             />
-            <PasswordField value={password} onChangeText={setPassword} placeholder="Password" />
-            <Pressable onPress={onForgot} style={st.btnGhost}>
-              <Text style={[st.btnGhostTxt, st.link]}>Forgot password?</Text>
-            </Pressable>
-            <Pressable style={[st.btn, busy && st.btnDisabled]} onPress={onSubmitEmail} disabled={busy}>
-              {busy ? <ActivityIndicator color={C.goldL} /> : <Text style={st.btnTxt}>SIGN IN</Text>}
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Text style={st.label}>Phone</Text>
-            <TextInput
-              style={st.input}
-              value={phone}
-              onChangeText={setPhone}
-              keyboardType="phone-pad"
-              placeholder="+1 555 000 0000"
-              placeholderTextColor={C.dim2}
-            />
-            {otpSent ? (
-              <>
-                <Text style={st.label}>Verification code</Text>
-                <TextInput
-                  style={st.input}
-                  value={otp}
-                  onChangeText={setOtp}
-                  keyboardType="number-pad"
-                  placeholder="6-digit code"
-                  placeholderTextColor={C.dim2}
-                  maxLength={6}
-                />
-                <Pressable style={[st.btn, busy && st.btnDisabled]} onPress={onVerifyOtp} disabled={busy}>
-                  <Text style={st.btnTxt}>VERIFY & SIGN IN</Text>
-                </Pressable>
-              </>
-            ) : (
-              <Pressable style={st.btn} onPress={onSendOtp}>
-                <Text style={st.btnTxt}>SEND OTP</Text>
-              </Pressable>
-            )}
-          </>
-        )}
+          ) : null}
+          <AuthNotice>{showErr}</AuthNotice>
+          <AuthButton
+            title={otpSent ? 'Verify and sign in' : 'Send code'}
+            onPress={otpSent ? onVerifyOtp : onSendOtp}
+            busy={busy}
+          />
+        </>
+      )}
 
-        {showErr ? (
-          <View style={st.errorBox}>
-            <Text style={st.errorTxt}>{showErr}</Text>
-          </View>
-        ) : null}
+      {biometricAvailable && biometricEnabled ? (
+        <AuthOutlineButton
+          title="Use fingerprint or face"
+          icon="finger"
+          onPress={() => void loginWithBiometric()}
+          disabled={busy}
+        />
+      ) : null}
 
-        {biometricAvailable && biometricEnabled ? (
-          <Pressable style={st.btnGhost} onPress={() => void loginWithBiometric()} disabled={busy}>
-            <Text style={[st.btnGhostTxt, st.link]}>Use biometrics</Text>
-          </Pressable>
-        ) : null}
+      <SocialAuthRow onError={setLocalErr} />
 
-        <View style={st.divider}>
-          <View style={st.dividerLine} />
-          <Text style={st.dividerTxt}>OR</Text>
-          <View style={st.dividerLine} />
-        </View>
-
-        <SocialAuthRow onError={setLocalErr} />
-      </View>
-
-      <View style={st.footer}>
-        <Pressable onPress={onRegister}>
-          <Text style={st.btnGhostTxt}>
-            New to BSV32? <Text style={st.link}>Create account</Text>
-          </Text>
-        </Pressable>
-      </View>
+      <AuthSwitch text="New to Bilshenz?" action="Create account" onPress={onRegister} />
     </AuthShell>
   );
 }

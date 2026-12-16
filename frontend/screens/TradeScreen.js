@@ -19,7 +19,8 @@ function TradeScreen({ pad, desk, scanner, onOpenProfile, active = true }) {
   const { sessionExec, linkHealth, restCoolS } = useBinanceBridge();
   const { baseUrl, connected, brokerFeed, useBrokerSession, lastBrokerMsg, setLastBrokerMsg } = desk;
   const { diagnostics, loading: diagLoading, refresh: refreshDiag } = useDiagnostics(baseUrl, {
-    enabled: active && connected,
+    // Not tied to `connected`: this panel is what explains a connection that is still coming up.
+    enabled: active,
     intervalMs: 30000,
   });
 

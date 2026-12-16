@@ -709,8 +709,29 @@ class MarginBody(BaseModel):
 
 @app.get("/ping")
 def ping():
-    st = connector.status_snapshot()
-    return {"pong": True, "connected": bool(st.get("connected"))}
+    # Liveness only — calling Binance here made every ping take ~1 s and burn request weight.
+    return {"pong": True, "connected": bool(getattr(connector, "_connected", False))}
+
+
+_latency_probe: dict[str, Any] = {"ms": None, "at": 0.0, "busy": False}
+
+
+def _binance_latency_cached() -> float | None:
+    """Last measured Binance round trip; refreshed in the background so diagnostics never wait."""
+    if time.time() - _latency_probe["at"] > 10.0 and not _latency_probe["busy"]:
+        _latency_probe["busy"] = True
+
+        def _probe() -> None:
+            try:
+                t0 = time.perf_counter()
+                ok = connector.ping()
+                _latency_probe["ms"] = round((time.perf_counter() - t0) * 1000, 1) if ok else None
+            finally:
+                _latency_probe["at"] = time.time()
+                _latency_probe["busy"] = False
+
+        threading.Thread(target=_probe, daemon=True, name="latency-probe").start()
+    return _latency_probe["ms"]
 
 
 @app.get("/health")
@@ -808,16 +829,10 @@ def api_diagnostics():
             "ram_total_mb": round(vm.total / 1024 / 1024),
             "ram_pct": vm.percent,
         }
-        cpu_pct = psutil.cpu_percent(interval=0.1)
+        cpu_pct = psutil.cpu_percent(interval=None)  # since the previous call; never blocks
     except Exception:
         pass
-    binance_latency_ms = None
-    try:
-        t0 = time.perf_counter()
-        connector.ping()
-        binance_latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    except Exception:
-        pass
+    binance_latency_ms = _binance_latency_cached()
     disk = shutil.disk_usage("/")
 
     def _safe(label: str, fn):
@@ -1255,7 +1270,7 @@ def api_status():
     acct_view = snap.get("account")
     if connector.cfg.testnet and isinstance(acct_view, dict) and acct_view.get("balance") is not None:
         try:
-            legs = connector.cached_positions() or []
+            legs = _live_mark_overlay(connector.cached_positions() or [])
             if legs:
                 upnl = round(sum(float(p.get("profit") or 0) for p in legs), 8)
                 acct_view = dict(acct_view)
@@ -1381,11 +1396,42 @@ async def ws_tick(websocket: WebSocket, symbol: str):
         pass
 
 
+def _live_mark_overlay(pos: list[dict]) -> list[dict]:
+    """Paint each open leg with Binance's own mark price (1s stream, zero REST weight).
+
+    The cached book (sticky between account reads, to stay under testnet weight limits)
+    froze unrealized PnL for minutes while Binance moved on. Mark + mark-based PnL make the
+    app match the Binance position screen. Bot TP/SL levels are attached for display.
+    """
+    import momentum_scanner as ms
+
+    out: list[dict] = []
+    for p in pos or []:
+        q = dict(p)
+        sym = str(q.get("symbol") or "").upper()
+        if sym:
+            tick_stream.subscribe_symbol(sym)
+            mark = tick_stream.get_mark(sym)
+            entry = float(q.get("price_open") or 0)
+            vol = float(q.get("volume") or 0)
+            short = str(q.get("positionSide") or q.get("leg") or "").upper() == "SHORT" or q.get("type") == "SELL"
+            if mark and entry > 0 and vol > 0:
+                q["markPrice"] = mark
+                q["price_current"] = mark
+                q["profit"] = round(((entry - mark) if short else (mark - entry)) * vol, 6)
+                q["mark_live"] = True
+            if short and entry > 0 and not float(q.get("tp") or 0) and not float(q.get("sl") or 0):
+                q["tp"] = round(entry * (1 - float(ms.SHORT_TP_PCT) / 100.0), 10)
+                q["sl"] = round(entry * (1 + float(ms.PAIR_INVALIDATION_PCT) / 100.0), 10)
+        out.append(q)
+    return out
+
+
 @app.get("/api/positions")
 def api_positions(symbol: str | None = None):
     cool = connector.rest_cooling_left()
     try:
-        pos = connector.positions(symbol)
+        pos = _live_mark_overlay(connector.positions(symbol))
         # During cool, connector may serve last-good without raising — flag for UI.
         stale = cool > 0.5
         return {
@@ -1400,6 +1446,7 @@ def api_positions(symbol: str | None = None):
         if symbol:
             sym_u = symbol.upper()
             sticky = [p for p in sticky if str(p.get("symbol") or "").upper() == sym_u]
+        sticky = _live_mark_overlay(sticky)
         return {
             "ok": False,
             "positions": sticky,

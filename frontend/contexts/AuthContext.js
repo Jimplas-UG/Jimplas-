@@ -55,14 +55,26 @@ export function AuthProvider({ children }) {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const refreshTimer = useRef(null);
+  // Always the newest refresh token, so no caller refreshes with one that was already swapped.
+  const refreshTokenRef = useRef('');
+  const tryRefreshRef = useRef(null);
 
   // Binance calls through desk-api use this user's JWT so each APK login maps to their own keys.
   // Set during render, not in an effect: child screens' effects run before this provider's effects,
   // so an effect here let the first feed requests and WebSockets go out with no token (401).
   setUserAccessToken(accessToken);
 
+  const scheduleRefresh = useCallback((expiresInSec) => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    const ms = Math.max(30, (Number(expiresInSec) || 14 * 60) - 60) * 1000;
+    refreshTimer.current = setTimeout(() => void tryRefreshRef.current?.(), ms);
+  }, []);
+
   const applySession = useCallback(async (payload) => {
     if (!payload) return false;
+    refreshTokenRef.current = payload.refreshToken || '';
+    setUserAccessToken(payload.accessToken);
+    scheduleRefresh(payload.expiresIn);
     setUser(payload.user);
     setAccessToken(payload.accessToken);
     setRefreshToken(payload.refreshToken);
@@ -75,7 +87,7 @@ export function AuthProvider({ children }) {
       expiresIn: payload.expiresIn,
     });
     return true;
-  }, []);
+  }, [scheduleRefresh]);
 
   const clearSession = useCallback(async (remote = true) => {
     if (remote && accessToken) {
@@ -86,6 +98,7 @@ export function AuthProvider({ children }) {
       }
     }
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    refreshTokenRef.current = '';
     setUser(null);
     setAccessToken('');
     setRefreshToken('');
@@ -94,18 +107,8 @@ export function AuthProvider({ children }) {
     await clearAuthSession();
   }, [accessToken, refreshToken]);
 
-  const refreshAccess = useCallback(async (token = refreshToken, timeoutMs = 20000) => {
-    if (!token) return false;
-    const res = await apiRefresh(token, timeoutMs);
-    if (!res.ok) return false;
-    const payload = extractAuthPayload(res.data);
-    if (!payload) return false;
-    await applySession(payload);
-    return true;
-  }, [applySession, refreshToken]);
-
   const tryRefreshToken = useCallback(
-    async (token = refreshToken, timeoutMs = 20000) => {
+    async (token = refreshTokenRef.current, timeoutMs = 20000) => {
       if (!token) return { ok: false, status: 0, network: true };
       const res = await apiRefresh(token, timeoutMs);
       if (res.ok) {
@@ -118,18 +121,13 @@ export function AuthProvider({ children }) {
       }
       return { ok: false, status: res.status, network: isAuthNetworkError(res) };
     },
-    [applySession, refreshToken],
+    [applySession],
   );
+  tryRefreshRef.current = tryRefreshToken;
 
-  const scheduleRefresh = useCallback(
-    (expiresInSec = 14 * 60) => {
-      if (refreshTimer.current) clearTimeout(refreshTimer.current);
-      const ms = Math.max(60, (expiresInSec - 60) * 1000);
-      refreshTimer.current = setTimeout(() => {
-        void refreshAccess();
-      }, ms);
-    },
-    [refreshAccess],
+  const refreshAccess = useCallback(
+    async (token, timeoutMs) => (await tryRefreshToken(token, timeoutMs)).ok,
+    [tryRefreshToken],
   );
 
   const signInWithPayload = useCallback(
@@ -140,14 +138,13 @@ export function AuthProvider({ children }) {
         return { ok: false };
       }
       await applySession(payload);
-      scheduleRefresh(payload.expiresIn);
       if (offerBiometric && biometricAvailable) {
         const enabled = await isBiometricEnabled();
         setBiometricEnabled(enabled);
       }
       return { ok: true, user: payload.user, dev: res.data?.verification };
     },
-    [applySession, biometricAvailable, scheduleRefresh],
+    [applySession, biometricAvailable],
   );
 
   const loginEmail = useCallback(
@@ -317,14 +314,15 @@ export function AuthProvider({ children }) {
   useEffect(
     () =>
       onUserTokenRejected(async () => {
-        if (!refreshToken) {
+        if (!refreshTokenRef.current) {
           if (accessToken) await clearSession(false);
-          return;
+          return false;
         }
-        const r = await tryRefreshToken(refreshToken, 8000);
+        const r = await tryRefreshToken(undefined, 8000);
         if (!r.ok && !r.network && (r.status === 401 || r.status === 403)) await clearSession(false);
+        return r.ok;
       }),
-    [accessToken, refreshToken, tryRefreshToken, clearSession],
+    [accessToken, tryRefreshToken, clearSession],
   );
 
   const refreshProfile = useCallback(async () => {
@@ -332,16 +330,19 @@ export function AuthProvider({ children }) {
     const res = await apiMe(accessToken, 5000);
     if (res.ok && res.data?.user) {
       setUser(res.data.user);
-      await saveAuthSession({ accessToken, refreshToken, user: res.data.user });
       return;
     }
-    if (res.status === 401 && refreshToken) {
-      const r = await tryRefreshToken(refreshToken, 5000);
+    if (res.status === 401 && refreshTokenRef.current) {
+      const r = await tryRefreshToken(undefined, 5000);
       // Server rejected the saved login (e.g. new server, revoked): sign out so the user can log in again.
       if (!r.ok && !r.network && (r.status === 401 || r.status === 403)) await clearSession(false);
     }
-  }, [accessToken, refreshToken, tryRefreshToken, clearSession]);
+  }, [accessToken, tryRefreshToken, clearSession]);
 
+  const clearSessionRef = useRef(clearSession);
+  clearSessionRef.current = clearSession;
+
+  // Runs once. It used to run again after every refresh and reuse the token that had just been swapped.
   useEffect(() => {
     let cancelled = false;
 
@@ -355,32 +356,30 @@ export function AuthProvider({ children }) {
         if (cancelled) return;
         setBiometricAvailable(hw && enrolled);
         setBiometricEnabled(bioOn);
-        if (stored.refreshToken) setRefreshToken(stored.refreshToken);
+        if (stored.refreshToken) {
+          refreshTokenRef.current = stored.refreshToken;
+          setRefreshToken(stored.refreshToken);
+        }
+        const needsRefresh =
+          !!stored.refreshToken && (!stored.accessToken || !stored.expiresInSec || stored.expiresInSec < 120);
         if (stored.user) {
           setUser(stored.user);
-          if (stored.accessToken) setAccessToken(stored.accessToken);
+          // An expired token would only collect 401s: Binance calls wait for the new one instead.
+          if (stored.accessToken && !needsRefresh) setAccessToken(stored.accessToken);
           if (stored.loggedIn || stored.accessToken || stored.refreshToken) {
             setSessionPinned(true);
           }
         }
 
         if (stored.refreshToken) {
-          const needsRefresh =
-            !stored.accessToken ||
-            !stored.expiresInSec ||
-            stored.expiresInSec < 120;
           if (needsRefresh) {
             const refreshed = await tryRefreshToken(stored.refreshToken, 8000);
-            if (!cancelled && refreshed.ok) {
-              const again = await loadAuthSession();
-              scheduleRefresh(again.expiresInSec || 14 * 60);
-            } else if (
-              !cancelled &&
-              !refreshed.network &&
-              (refreshed.status === 401 || refreshed.status === 403)
-            ) {
+            if (cancelled || refreshed.ok) return;
+            if (!refreshed.network && (refreshed.status === 401 || refreshed.status === 403)) {
               // Definitive rejection (not offline): drop the dead session and show the login screen.
-              await clearSession(false);
+              await clearSessionRef.current(false);
+            } else if (stored.user && stored.accessToken) {
+              setAccessToken(stored.accessToken);
             }
           } else {
             scheduleRefresh(stored.expiresInSec);
@@ -411,12 +410,12 @@ export function AuthProvider({ children }) {
         void refreshProfile();
         return;
       }
-      if (refreshToken) {
-        void tryRefreshToken(refreshToken, 8000);
+      if (refreshTokenRef.current) {
+        void tryRefreshToken(undefined, 8000);
       }
     });
     return () => sub.remove();
-  }, [accessToken, refreshProfile, refreshToken, sessionPinned, tryRefreshToken]);
+  }, [accessToken, refreshProfile, sessionPinned, tryRefreshToken]);
 
   const value = useMemo(
     () => ({

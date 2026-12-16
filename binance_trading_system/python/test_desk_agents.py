@@ -504,7 +504,41 @@ def test_exchange_stop_restore() -> None:
     print("OK exchange stop restored at the INVALIDATION level when missing; left alone when resting")
 
 
+def test_log_reader_sees_every_rotation() -> None:
+    """Dec 16: the ICNT entry rotated into a .gz and the sentinel called the trade untracked."""
+    import gzip
+    import tempfile
+    import time as _t
+
+    import desk_agents.common as C
+
+    with tempfile.TemporaryDirectory() as d:
+        base = os.path.join(d, "trades.log")
+        ts = _t.strftime("%Y-%m-%dT%H:%M:%S", _t.localtime(_t.time() - 3600))
+        newer = _t.strftime("%Y-%m-%dT%H:%M:%S", _t.localtime(_t.time() - 60))
+        line = f"{ts} INFO [momentum_scanner] ENTRY_CONTEXT coin=ICNTUSDT\n"
+        with gzip.open(base + ".2.gz", "wt", encoding="utf-8") as fh:
+            fh.write(line)
+        with open(base + ".2", "w", encoding="utf-8") as fh:
+            fh.write(line)  # copied by logrotate: must count once
+        with open(base, "w", encoding="utf-8") as fh:
+            fh.write(f"{ts} INFO [momentum_scanner] scanner liquidity skip X vol24h=1 < min=2\n")
+            fh.write(f"{newer} INFO [x] newest\n")
+        old = os.environ.get("DESK_AGENTS_TRADES_LOG")
+        os.environ["DESK_AGENTS_TRADES_LOG"] = base
+        try:
+            got = [m for *_x, m in C.iter_log(_t.time() - 7200)]
+        finally:
+            if old is None:
+                os.environ.pop("DESK_AGENTS_TRADES_LOG", None)
+            else:
+                os.environ["DESK_AGENTS_TRADES_LOG"] = old
+        assert got == ["ENTRY_CONTEXT coin=ICNTUSDT", "newest"], got
+    print("OK agents read every rotated log once")
+
+
 if __name__ == "__main__":
+    test_log_reader_sees_every_rotation()
     test_exchange_stop_restore()
     test_strategy_sentinel_rules()
     test_reconciler_balance_uses_binance_ledger()

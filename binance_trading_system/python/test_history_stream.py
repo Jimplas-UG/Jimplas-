@@ -193,7 +193,25 @@ def test_exchange_stop_goes_to_algo_service() -> None:
     print("OK exchange stop: STOP_MARKET via Algo API, last-price trigger, hedge SHORT side")
 
 
+def test_tick_stream_mark_price():
+    """App PnL must use Binance's mark (markPrice@1s), not a frozen cached book."""
+    import time as _t
+    import tick_stream as ts
+
+    assert ts._parse_mark_price({"e": "markPriceUpdate", "s": "aiausdt", "p": "0.04216627"}) == ("AIAUSDT", 0.04216627)
+    assert ts._parse_mark_price({"e": "bookTicker", "s": "AIAUSDT", "b": "1", "a": "2"}) is None
+    assert ts._parse_mark_price({"e": "markPriceUpdate", "s": "AIAUSDT", "p": "0"}) is None
+    s = ts.BinanceTickStream(get_testnet=lambda: True)
+    assert s.get_mark("AIAUSDT") is None
+    s._marks["AIAUSDT"] = (_t.time(), 0.0421)
+    assert s.get_mark("aiausdt") == 0.0421
+    s._marks["AIAUSDT"] = (_t.time() - 30, 0.0421)
+    assert s.get_mark("AIAUSDT") is None, "stale mark must not be served"
+    print("OK tick stream: markPrice parsed, fresh-only")
+
+
 if __name__ == "__main__":
+    test_tick_stream_mark_price()
     test_exchange_stop_goes_to_algo_service()
     test_testnet_header_weight_does_not_pause()
     test_wallet_follows_account_update_stream()

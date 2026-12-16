@@ -50,7 +50,7 @@ export function friendlyAuthError(error, fallback = 'Something went wrong') {
   if (/session expired|unauthorized/i.test(error)) return 'Your session expired. Please sign in again.';
   if (/too many attempts/i.test(error)) return error;
   if (/network|timed out|fetch|failed to fetch|econnrefused|connection refused/i.test(error)) {
-    return 'Cannot reach desk API. Start it first: cd backend && npm run desk-api';
+    return 'Cannot reach the server. Check your internet connection and try again.';
   }
   return error;
 }
@@ -90,11 +90,29 @@ export async function apiOAuthApple(idToken) {
   return authFetch('/v1/auth/oauth/apple', { method: 'POST', body: { idToken } });
 }
 
-export async function apiRefresh(refreshToken, timeoutMs = 10000) {
-  return authFetch('/v1/auth/refresh', { method: 'POST', body: { refreshToken }, timeoutMs });
+/* A refresh token works once: the server swaps it for a new one. At app start several callers refreshed
+   with the same token, the first won, the rest got 401 and signed the user out. So: one request per
+   token, and late callers holding the old token get the same new session. */
+const REFRESH_REUSE_MS = 60000;
+const refreshCalls = new Map();
+
+export function apiRefresh(refreshToken, timeoutMs = 10000) {
+  const now = Date.now();
+  for (const [k, v] of refreshCalls) if (v.doneAt && now - v.doneAt > REFRESH_REUSE_MS) refreshCalls.delete(k);
+  const hit = refreshCalls.get(refreshToken);
+  if (hit) return hit.promise;
+  const entry = { doneAt: 0, promise: null };
+  entry.promise = authFetch('/v1/auth/refresh', { method: 'POST', body: { refreshToken }, timeoutMs }).then((res) => {
+    if (res.ok) entry.doneAt = Date.now();
+    else refreshCalls.delete(refreshToken);
+    return res;
+  });
+  refreshCalls.set(refreshToken, entry);
+  return entry.promise;
 }
 
 export async function apiLogout(accessToken, refreshToken, allDevices = false) {
+  refreshCalls.clear();
   return authFetch('/v1/auth/logout', {
     method: 'POST',
     accessToken,
