@@ -163,12 +163,16 @@ def test_testnet_header_weight_does_not_pause() -> None:
     c._note_rest_success("1900", signed=True, path="/fapi/v1/time")
     c._raise_if_weight_cooling(True, method="GET", path="/fapi/v1/openAlgoOrders", params={"symbol": "XUSDT"})
     assert c._weight_pause_left() == 0.0, "testnet soft header must not pause"
-    c._note_rest_success("2300", signed=True)
-    assert c._weight_pause_left() > 0.0, "testnet hard header still pauses"
+    for w in ("2100", "2473", "5800"):
+        c._note_rest_success(w, signed=True, path="/fapi/v2/balance")
+    assert c._weight_pause_left() == 0.0, "no testnet header may pause, however high"
+    assert c.used_weight_1m() < 800.0, "nor hold the 24h refresh gate"
+    c._engage_rest_cool("429", 10.0)
+    assert c.rest_cooling_left() > 5.0, "a real 429 still stops requests"
     m = BinanceConnector(BinanceConfig(paper=False, testnet=False, api_key="k", api_secret="s"))
     m._note_rest_success("1900", signed=True)
     assert m._weight_pause_left() > 0.0, "mainnet soft header still pauses"
-    print("OK testnet header weight only pauses at hard limit; mainnet unchanged")
+    print("OK testnet header never pauses; real 429 and mainnet header still do")
 
 
 def test_exchange_stop_goes_to_algo_service() -> None:

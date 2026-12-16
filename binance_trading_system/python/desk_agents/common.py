@@ -226,7 +226,7 @@ def iter_log(since_epoch: float = 0.0) -> Iterator[tuple[float, str, str, str]]:
     for path in trades_log_paths():
         lines: list[str] = []
         try:
-            if os.path.getmtime(path) < since_epoch:
+            if os.path.getmtime(path) + 2 < since_epoch:  # file times lag the clock by a few ms
                 continue
             opener = gzip.open if path.endswith(".gz") else open
             with opener(path, "rt", encoding="utf-8", errors="replace") as fh:

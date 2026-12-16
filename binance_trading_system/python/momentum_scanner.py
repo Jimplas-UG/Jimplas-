@@ -74,6 +74,8 @@ RECONCILE_IDLE_MS = max(60_000, int(os.environ.get("SCANNER_RECONCILE_IDLE_MS", 
 MAX_RETRACE_ENTRY_PCT = float(os.environ.get("SCANNER_MAX_RETRACE_ENTRY_PCT", "12.0"))
 SHORT_TP_PCT = float(os.environ.get("SCANNER_SHORT_TP_PCT", "2.5"))
 # One "skipped" line per coin per 15 min. At 30 s they were 99% of the log and rotated trades out of it.
+# 24h stats refresh every ~3 min; past this age they may not be used to open a trade.
+MARKET_STATS_MAX_AGE_S = 900.0
 SKIP_LOG_EVERY_MS = 900_000
 TP_RESTORE_RETRY_S = float(os.environ.get("SCANNER_TP_RESTORE_RETRY_S", "300"))
 # Resting exchange stop at the INVALIDATION level (execution only — same 8% rule). The bot's own
@@ -1577,12 +1579,25 @@ class MomentumScanner:
             )
         return False
 
+    def market_stats_age_s(self) -> float | None:
+        """Seconds since the 24h % map last landed; None before the first one."""
+        at = float(getattr(self, "_market_stats_at", 0.0) or 0.0)
+        return round(time.time() - at, 1) if at else None
+
     def _24h_band_ok(self, coin: CoinStrategy) -> bool:
         """Optional 24h % gate. Off when min/max are the unbounded defaults."""
         lo = float(MIN_PCT_24H)
         hi = float(MAX_PCT_24H)
         if lo <= -1e8 and hi >= 1e8:
             return True
+        # The band is only as good as its data: entries were taken on 24h figures hours old.
+        age = self.market_stats_age_s()
+        if age is not None and age > MARKET_STATS_MAX_AGE_S:
+            now_ms = int(time.time() * 1000)
+            if now_ms - int(getattr(self, "_stale_stats_log_ms", 0) or 0) >= 300_000:
+                self._stale_stats_log_ms = now_ms
+                log.warning("24h stats are %.0fs old — new entries held until they refresh", age)
+            return False
         ch = float(coin.pct_24h or 0.0)
         if lo - 1e-9 <= ch <= hi + 1e-9:
             return True
@@ -2828,6 +2843,7 @@ class MomentumScanner:
             "strategy_name": "Short → Long 1 → Long 2",
             "min_quote_vol_24h": MIN_QUOTE_VOL_24H,
             "volume_map_ready": self._volume_map_ready,
+            "market_stats_age_s": self.market_stats_age_s(),
             "invalidation_cooldown_s": INVALIDATION_COOLDOWN_MS // 1000,
             "retrace_entry_pct": RETRACE_ENTRY_PCT,
             "gain_threshold_pct": GAIN_THRESHOLD_PCT,
@@ -3084,6 +3100,7 @@ class MomentumScanner:
             except (TypeError, ValueError):
                 continue
         if n:
+            self._market_stats_at = time.time()
             self._last_broadcast = 0.0
             self._maybe_broadcast()
         return n

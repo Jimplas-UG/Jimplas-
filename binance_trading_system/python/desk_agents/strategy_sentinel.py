@@ -114,6 +114,18 @@ def rule_breaches(ctx: dict[str, Any], knobs: dict[str, Any]) -> list[str]:
     return bad
 
 
+def market_data_check(meta: dict[str, Any]) -> tuple[str, str]:
+    """The 24h % and volume rules are blind when the stats stop refreshing (frozen Dec 14-16)."""
+    if not meta.get("scanner_variant") or "market_stats_age_s" not in meta:
+        return "ok", "24h stats age not reported"
+    age = meta.get("market_stats_age_s")
+    if age is None:
+        return "warn", "no 24h stats since the bot started — no trade can open until they load"
+    if float(age) > 900:
+        return "critical", f"24h stats are {float(age) / 60:.0f} min old — new entries are held"
+    return "ok", f"24h stats {float(age):.0f}s old"
+
+
 def trade_checks(trips: list[dict[str, Any]], open_trips: list[dict[str, Any]], knobs: dict[str, Any],
                  fc: dict[str, Any]) -> list[tuple[str, str, str]]:
     """[(code, level, detail)] for cooldown, one-slot, leg and leak rules."""
@@ -243,6 +255,9 @@ def run() -> int:
     ed = diff(ap["env"], env_snapshot())
     add("ENV", "critical" if ed else "ok", "; ".join(ed) if ed else "settings unchanged")
 
+    lvl, det = market_data_check(meta)
+    add("MARKET_DATA", lvl, det)
+
     since_ms = int(ap.get("since_ms") or ap["approved_ms"])
     ctxs = entry_contexts(since_ms / 1000.0)
     bad_rules = []
@@ -287,7 +302,7 @@ def run() -> int:
     for c in checks:
         if c["level"] in ("critical", "warn"):
             C.alert(AGENT, c["level"], c["check"], c["detail"], dedupe_s=6 * 3600)
-    for code in ("CONFIG", "MODE", "CODE", "ENV", "RULES", "UNTRACKED", "PLUMBING", "COOLDOWN", "ONE_SLOT", "LONG_LEG",
+    for code in ("CONFIG", "MODE", "CODE", "ENV", "RULES", "MARKET_DATA", "UNTRACKED", "PLUMBING", "COOLDOWN", "ONE_SLOT", "LONG_LEG",
                  "SIZE_DRIFT", "STOP_SLIPPAGE", "TP_SHORTFALL", "FEE_LEAK", "LOSS_STREAK", "DRAWDOWN", "BAD_MONTH",
                  "BELOW_FORECAST"):
         if code not in live_codes:

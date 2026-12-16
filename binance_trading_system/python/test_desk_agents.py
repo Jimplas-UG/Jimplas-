@@ -537,7 +537,17 @@ def test_log_reader_sees_every_rotation() -> None:
     print("OK agents read every rotated log once")
 
 
+def test_sentinel_flags_stalled_market_data() -> None:
+    from desk_agents.strategy_sentinel import market_data_check as chk
+
+    assert chk({"scanner_variant": "cand_a", "market_stats_age_s": 180.0})[0] == "ok"
+    assert chk({"scanner_variant": "cand_a", "market_stats_age_s": None})[0] == "warn"
+    assert chk({"scanner_variant": "cand_a", "market_stats_age_s": 7200.0})[0] == "critical"
+    print("OK sentinel flags stalled 24h stats")
+
+
 if __name__ == "__main__":
+    test_sentinel_flags_stalled_market_data()
     test_log_reader_sees_every_rotation()
     test_exchange_stop_restore()
     test_strategy_sentinel_rules()

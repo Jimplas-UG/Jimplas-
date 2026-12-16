@@ -313,21 +313,19 @@ async def lifespan(app: FastAPI):
         # Sep quiet: never seed into an already-hot minute (12×klines was the restart HARD spike).
         await asyncio.sleep(20.0)
         try:
-            if connector.rest_cooling_left() > 0.5:
-                log.warning("scanner history seed deferred — REST cool")
-                return
-            pause = getattr(connector, "_weight_pause_left", None)
-            weight_left = float(pause() or 0.0) if callable(pause) else 0.0
-            if weight_left > 0.05:
-                log.warning("scanner history seed deferred — weight cool %.0fs", weight_left)
-                return
-            used = float(getattr(connector, "used_weight_1m", lambda: 0.0)() or 0.0)
-            if used >= 800.0:
-                log.warning("scanner history seed deferred — used weight already %.0f", used)
-                return
-            n = await asyncio.to_thread(momentum_scanner.seed_history_from_klines)
-            log.info("scanner history seed complete (%s)", n)
-            _flush_scanner_snapshot()
+            # "Deferred" used to mean never: a hot minute at boot left the scanner without history.
+            for _ in range(20):
+                pause = getattr(connector, "_weight_pause_left", None)
+                weight_left = float(pause() or 0.0) if callable(pause) else 0.0
+                used = float(getattr(connector, "used_weight_1m", lambda: 0.0)() or 0.0)
+                if connector.rest_cooling_left() <= 0.5 and weight_left <= 0.05 and used < 800.0:
+                    n = await asyncio.to_thread(momentum_scanner.seed_history_from_klines)
+                    log.info("scanner history seed complete (%s)", n)
+                    _flush_scanner_snapshot()
+                    return
+                log.info("scanner history seed waiting (weight cool %.0fs, used %.0f)", weight_left, used)
+                await asyncio.sleep(30.0)
+            log.warning("scanner history seed gave up — REST stayed busy for 10 minutes")
         except Exception as se:
             log.warning("scanner history seed failed: %s", se)
 
@@ -358,13 +356,18 @@ async def lifespan(app: FastAPI):
 
     async def refresh_24h_loop() -> None:
         # Sep quiet: do NOT stampede ticker/24hr+premiumIndex on boot beside exchangeInfo.
+        started = time.time()
         await asyncio.sleep(90.0)
         while True:
             try:
                 pause = getattr(connector, "_weight_pause_left", None)
                 weight_left = float(pause() or 0.0) if callable(pause) else 0.0
                 used = float(getattr(connector, "used_weight_1m", lambda: 0.0)() or 0.0)
-                if connector.rest_cooling_left() > 0.5 or weight_left > 0.05 or used >= 800.0:
+                age = momentum_scanner.market_stats_age_s()
+                waited = (time.time() - started) if age is None else age
+                busy = weight_left > 0.05 or used >= 800.0
+                # A busy weight gate may delay this refresh, never stop it: no 24h stats, no trades.
+                if connector.rest_cooling_left() > 0.5 or (busy and waited < 400.0):
                     await asyncio.sleep(30.0)
                     continue
                 tracked = int((momentum_scanner.status() or {}).get("symbols_tracked") or 0)
@@ -379,15 +382,15 @@ async def lifespan(app: FastAPI):
                         log.warning("scanner universe recovery: %s", re)
                 pct_map = await asyncio.to_thread(connector.ticker_24h_map)
                 vol_map = await asyncio.to_thread(connector.ticker_24h_volume_map)
-                fund_map = await asyncio.to_thread(connector.funding_rate_map)
                 n = await asyncio.to_thread(momentum_scanner.apply_24h_pct_map, pct_map)
                 nv = await asyncio.to_thread(momentum_scanner.apply_volume_map, vol_map)
+                fund_map = await asyncio.to_thread(connector.funding_rate_map)
                 nf = await asyncio.to_thread(momentum_scanner.apply_funding_rate_map, fund_map)
                 if n or nv or nf:
                     log.info("scanner market stats pct=%s vol=%s fund=%s", n, nv, nf)
                     _flush_scanner_snapshot()
-                # Idle: 180s + cold gate (was 45s stampede).
-                await asyncio.sleep(180.0)
+                # Idle: 180s + cold gate (was 45s stampede). Retry sooner when Binance gave no figures.
+                await asyncio.sleep(180.0 if n else 30.0)
             except asyncio.CancelledError:
                 raise
             except Exception as e:

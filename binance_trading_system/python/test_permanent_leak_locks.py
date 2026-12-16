@@ -899,7 +899,51 @@ def test_full_book_position_risk_gated() -> None:
     print("OK testnet avoids positionRisk; account book + status TTL")
 
 
+def test_false_testnet_reading_does_not_freeze_24h_stats() -> None:
+    """Dec 16 10:22: a false 2473 header two seconds after boot kept the 24h refresh shut all day."""
+    import time as _t
+
+    import momentum_scanner as ms
+    from binance_connector import BinanceConfig, BinanceConnector
+
+    c = BinanceConnector(BinanceConfig(api_key="k", api_secret="s", testnet=True))
+    c._header_weight_unreliable = lambda: True  # as in production; this file trusts the header by default
+    c._note_rest_success("2473", signed=True, host=c._trading_host())
+    assert c._weight_pause_left() == 0.0 and c.used_weight_1m() < 800.0, "false testnet reading ignored"
+    # Mainnet readings are ours and are honoured, but only for their own minute.
+    c._used_weight_1m, c._used_weight_minute = 2473.0, int(_t.time() // 60) - 1
+    assert c.used_weight_1m() == 0.0, "an earlier minute's reading must not hold the gate"
+
+    # A failed refresh must not hand old figures back as if they were new.
+    c._ticker_24h_cache = {"ts": 1.0, "pct": {"AUSDT": 30.0}, "vol": {"AUSDT": 9e9}}
+
+    def boom(*_a, **_k):
+        raise RuntimeError("down")
+
+    c._request = boom  # type: ignore[method-assign]
+    assert c.ticker_24h_map() == {}
+
+    old = ms.MIN_PCT_24H, ms.MAX_PCT_24H
+    ms.MIN_PCT_24H, ms.MAX_PCT_24H = 22.0, 40.0
+    try:
+        sc = ms.MomentumScanner(c, lambda: True)
+        sc.load_symbols(["AUSDT"])
+        coin = sc._coins["AUSDT"]
+        assert sc.market_stats_age_s() is None
+        assert not sc._24h_band_ok(coin), "no 24h figure yet → no entry"
+        assert sc.apply_24h_pct_map({"AUSDT": 30.0}) == 1
+        assert sc._24h_band_ok(coin)
+        sc._market_stats_at = _t.time() - ms.MARKET_STATS_MAX_AGE_S - 5
+        assert not sc._24h_band_ok(coin), "in-band but stale → no entry"
+        sc.apply_24h_pct_map({"AUSDT": 30.0})
+        assert sc._24h_band_ok(coin)
+    finally:
+        ms.MIN_PCT_24H, ms.MAX_PCT_24H = old
+    print("OK false testnet weight reading cannot freeze or fake the 24h stats")
+
+
 if __name__ == "__main__":
+    test_false_testnet_reading_does_not_freeze_24h_stats()
     test_pair_time_flattens_stale_hedge_episode()
     test_418_ban_honored_everywhere()
     test_418_ban_survives_restart_and_is_host_scoped()

@@ -526,11 +526,11 @@ class BinanceConnector:
             # Testnet bills some reads 100x the docs — name the call so it can be removed.
             log.warning("WEIGHT_JUMP +%.0f (%.0f→%.0f) after %s", w - prev, prev, w,
                         path or getattr(self, "_last_rest_path", "?"))
-        if self._header_weight_unreliable() and w < REST_WEIGHT_HARD_LIMIT:
-            # Testnet's header jumps by ~800 between its own load-balanced nodes while this
-            # process sends ~20 light calls/min and never gets a 429. Pausing on it blocked
-            # closes and TP checks. Keep the reading for logs; let the local tally and
-            # real 429/418 replies drive the pause.
+        if self._header_weight_unreliable():
+            # Measured Dec 16: on testnet, balance / openOrders / openAlgoOrders / positionRisk return
+            # a counter that is not ours (877-1830 while /time, read either side, said 60-140). It climbs
+            # through the minute and can pass the limit, so no testnet header may start a pause, however
+            # high. The local tally and real 429/418 replies drive it instead.
             self._testnet_header_weight = w
             return
         self._used_weight_1m = w
@@ -644,7 +644,7 @@ class BinanceConnector:
                 if until > getattr(self, "_weight_cool_until", 0.0):
                     self._weight_cool_until = until
                 self._weight_hot_minute = minute
-                if projected > float(self._used_weight_1m or 0.0):
+                if projected > reported:
                     self._used_weight_1m = projected
                     self._used_weight_minute = minute
             return projected
@@ -737,6 +737,13 @@ class BinanceConnector:
                 self._weight_reserved_for_call = False
 
     def used_weight_1m(self) -> float:
+        """Weight used in the current UTC minute; a reading from an earlier minute counts as 0.
+
+        Testnet's false 2000+ headers are stored, but its normal ones are not, so a stored reading
+        was never replaced: every "used >= 800" gate stayed shut and the 24h stats froze for hours.
+        """
+        if int(getattr(self, "_used_weight_minute", -1)) != int(time.time() // 60):
+            return 0.0
         return float(getattr(self, "_used_weight_1m", 0.0) or 0.0)
 
     def _wait_or_clear_cool_for_close(self, *, max_wait_s: float = 12.0) -> float:
@@ -1321,7 +1328,7 @@ class BinanceConnector:
         weight_left = self._weight_pause_left()
         if (cool_left > 0.25 or weight_left > 0.05) and self._last_good_deals:
             return self._sticky_deals(lim, symbol)
-        if float(getattr(self, "_used_weight_1m", 0.0) or 0.0) >= 1500.0 and self._last_good_deals:
+        if self.used_weight_1m() >= 1500.0 and self._last_good_deals:
             return self._sticky_deals(lim, symbol)
         # After restart during cool, sticky is empty — allow one bypass so history list repopulates.
         bypass_cool = cool_left > 0.25 and not self._last_good_deals
@@ -4641,8 +4648,9 @@ class BinanceConnector:
         try:
             data = self._request("GET", "/fapi/v1/ticker/24hr", timeout=25.0, base_url=base_url)
         except Exception as e:
+            # Empty, not the old cache: the scanner would stamp old figures as fresh.
             log.warning("ticker_24h_bundle: %s", e)
-            return dict(cached.get("pct") or {}), dict(cached.get("vol") or {})
+            return {}, {}
         pct: dict[str, float] = {}
         vol: dict[str, float] = {}
         if isinstance(data, list):
