@@ -28,6 +28,41 @@ const CACHE_KEY = '@bilshenz_v1/binanceFeedCache';
 const DEALS_CACHE_KEY = '@bilshenz_v1/brokerDealsCache';
 const ACCOUNT_CACHE_KEY = '@bilshenz_v1/brokerAccountCache';
 const CACHE_TTL_MS = 20 * 60 * 1000;
+
+const lastSavedJson = new Map();
+/** Write a cache key only when its JSON changed (saves a disk write every poll). */
+function saveIfChanged(key, value) {
+  let json;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    return;
+  }
+  if (lastSavedJson.get(key) === json) return;
+  lastSavedJson.set(key, json);
+  void AsyncStorage.setItem(key, json).catch(() => {});
+}
+
+function sameContent(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && a.length !== b.length) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Wrap a useState setter so identical content keeps the previous object (no re-render). */
+export function sameContentSetter(rawSet) {
+  return (next) =>
+    rawSet((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      return sameContent(prev, value) ? prev : value;
+    });
+}
 const STALE_CACHE_MS = 24 * 60 * 60 * 1000;
 const MIN_CACHE_BARS = 12;
 const STARTUP_TIMEOUT_MS = 4500;
@@ -139,11 +174,17 @@ export function useBinanceLiveFeed({
   const [bid, setBid] = useState(null);
   const [ask, setAsk] = useState(null);
   const [spreadPips, setSpreadPips] = useState(null);
-  const [account, setAccount] = useState(null);
+  const [account, setAccountRaw] = useState(null);
   const [marketBundle, setMarketBundle] = useState(null);
   const [resolvedSymbol, setResolvedSymbol] = useState(symbol);
-  const [brokerDeals, setBrokerDeals] = useState([]);
-  const [positions, setPositions] = useState([]);
+  const [brokerDeals, setBrokerDealsRaw] = useState([]);
+  const [positions, setPositionsRaw] = useState([]);
+  // Polls return fresh objects every few seconds even when nothing changed. Each new object
+  // redraws the whole app from the root, which is what made taps feel slow: keep the old
+  // object when the content is identical so React skips the redraw.
+  const setAccount = useMemo(() => sameContentSetter(setAccountRaw), []);
+  const setBrokerDeals = useMemo(() => sameContentSetter(setBrokerDealsRaw), []);
+  const setPositions = useMemo(() => sameContentSetter(setPositionsRaw), []);
   const [positionsStale, setPositionsStale] = useState(false);
   const [positionsCoolS, setPositionsCoolS] = useState(0);
   const [symbolSpec, setSymbolSpec] = useState(null);
@@ -217,14 +258,14 @@ export function useBinanceLiveFeed({
       accountRef.current = flatAcct;
       setAccount(flatAcct);
       if (flatAcct.balance != null || flatAcct.equity != null) {
-        void AsyncStorage.setItem(ACCOUNT_CACHE_KEY, JSON.stringify(flatAcct)).catch(() => {});
+        saveIfChanged(ACCOUNT_CACHE_KEY, flatAcct);
       }
       return;
     }
     accountRef.current = merged;
     setAccount(merged);
     if (merged && (merged.balance != null || merged.equity != null)) {
-      void AsyncStorage.setItem(ACCOUNT_CACHE_KEY, JSON.stringify(merged)).catch(() => {});
+      saveIfChanged(ACCOUNT_CACHE_KEY, merged);
     }
   }, []);
 
@@ -240,7 +281,7 @@ export function useBinanceLiveFeed({
     const merged = mergeBrokerDeals(prev, incoming, { stale });
     dealsRef.current = merged;
     setBrokerDeals(merged);
-    void AsyncStorage.setItem(DEALS_CACHE_KEY, JSON.stringify(merged)).catch(() => {});
+    saveIfChanged(DEALS_CACHE_KEY, merged);
   }, []);
 
   const applyLiveMarkToPositions = useCallback((mark, symbolHint) => {

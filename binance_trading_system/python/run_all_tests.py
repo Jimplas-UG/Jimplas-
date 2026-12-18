@@ -33,6 +33,7 @@ TESTS = [
     "test_hedges_off.py",
     "test_band_20_40.py",
     "test_cand_a.py",
+    "test_shadow_variant.py",
     "test_session_store.py",
     "test_api_key_policy.py",
     "test_multi_trader_connect.py",

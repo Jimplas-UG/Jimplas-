@@ -4541,7 +4541,9 @@ class BinanceConnector:
                         errors.append({"position_side": "LONG", "error": "long_residual_abort_short"})
                         break
 
-        remaining = self.positions(sym, force=True, bypass_rest_cool=True)
+        # The leftover read above already ran after every close order: when it was flat,
+        # re-reading the same book is a wasted ~300 ms round trip on a manual close.
+        remaining = self.positions(sym, force=True, bypass_rest_cool=True) if leftover else []
         latency_ms = round((_time.perf_counter() - t0) * 1000, 1)
         self.invalidate_positions_cache()
         ok = len(remaining) == 0 and len(closed) > 0

@@ -383,6 +383,15 @@ class MomentumScanner:
         self._short_syms_cache: tuple[float, set[str]] | None = None
         self._adopt_attempt_ms: dict[str, int] = {}
         self._last_known_active_symbol: str | None = None
+        # Paper-only side-by-side test of rule variants (no orders). Never allowed to break trading.
+        self._shadow = None
+        if os.environ.get("SHADOW_VARIANTS", "1").strip().lower() not in ("0", "false", "no", "off"):
+            try:
+                from shadow_variant import ShadowBooks
+
+                self._shadow = ShadowBooks()
+            except Exception as e:  # noqa: BLE001
+                log.warning("shadow books disabled: %s", e)
         self._exit_outcomes: deque[dict[str, Any]] = deque(maxlen=128)
         self._recovery_required = False
         self._recovery_complete = True
@@ -2844,6 +2853,7 @@ class MomentumScanner:
             "min_quote_vol_24h": MIN_QUOTE_VOL_24H,
             "volume_map_ready": self._volume_map_ready,
             "market_stats_age_s": self.market_stats_age_s(),
+            "shadow_variants": self._shadow.summary() if self._shadow is not None else None,
             "invalidation_cooldown_s": INVALIDATION_COOLDOWN_MS // 1000,
             "retrace_entry_pct": RETRACE_ENTRY_PCT,
             "gain_threshold_pct": GAIN_THRESHOLD_PCT,
@@ -2952,6 +2962,11 @@ class MomentumScanner:
             except Exception:
                 pass
         coin._history.append(PricePoint(now_ms, price))
+        if self._shadow is not None:
+            try:
+                self._shadow.on_price(sym, price, now_ms)
+            except Exception as e:  # noqa: BLE001
+                log.warning("shadow price %s: %s", sym, e)
         self._prune_history(coin, now_ms)
         coin.pct_1m, coin.pct_3m, coin.pct_5m, coin.pct_15m = self._rolling_pcts(coin, now_ms)
         coin.best_pct, coin.best_tf = self._best_move(coin)
@@ -3001,6 +3016,11 @@ class MomentumScanner:
                     peak = coin.highest_price or price
                     coin.entry_signal_key = f"{sym}_{int(peak * 10000)}_{int((coin.qualifying_pct or 0) * 100)}"
                 self._emit_signal(coin, "pending")
+                if self._shadow is not None:
+                    try:
+                        self._shadow.on_signal(sym, price, float(coin.pct_24h or 0.0), now_ms)
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("shadow signal %s: %s", sym, e)
                 # Ranked queue only — never fire first-to-pending from this tick.
             elif coin.status == STATUS_PENDING and self._entry_signal_ok(coin):
                 pass  # wait for _maybe_execute_best_pending

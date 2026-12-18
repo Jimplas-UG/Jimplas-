@@ -1822,13 +1822,14 @@ def api_close(body: CloseBody):
         verified = bool(r.get("verified_flat")) and bool(r.get("ok")) and r.get("status") == "CLOSED"
         if verified:
             log.info(
-                "CLOSE_OK op=%s symbol=%s side=%s close_pair=%s order=%s latency_ms=%s status=%s verified_flat=%s",
+                "CLOSE_OK op=%s symbol=%s side=%s close_pair=%s order=%s latency_ms=%s total_ms=%s status=%s verified_flat=%s",
                 op_id,
                 sym,
                 body.position_side,
                 body.close_pair,
                 order_id,
                 r.get("latency_ms"),
+                latency_ms,
                 r.get("status"),
                 r.get("verified_flat"),
             )
@@ -2055,6 +2056,28 @@ def api_trade_calendar(days: int = 400):
         return {"ok": False, "total_pnl": 0.0, "days": [], "error": str(e)}
 
 
+_deals_refresh_lock = threading.Lock()
+_deals_refresh_at = [0.0]
+
+
+def _refresh_deals_in_background() -> None:
+    """At most one userTrades refresh every 30 s; never blocks the caller."""
+    now = time.time()
+    if now - _deals_refresh_at[0] < 30.0 or not _deals_refresh_lock.acquire(blocking=False):
+        return
+    _deals_refresh_at[0] = now
+
+    def _run() -> None:
+        try:
+            connector.recent_deals(200, None)
+        except Exception as e:  # noqa: BLE001
+            log.warning("background recent_deals: %s", e)
+        finally:
+            _deals_refresh_lock.release()
+
+    threading.Thread(target=_run, name="deals-refresh", daemon=True).start()
+
+
 @app.get("/api/logs")
 def api_logs(limit: int = 50, symbol: str | None = None):
     lim = max(1, min(200, int(limit)))
@@ -2069,6 +2092,18 @@ def api_logs(limit: int = 50, symbol: str | None = None):
     sticky = sticky[:lim]
     if not connector.cfg.api_key:
         return {"deals": sticky, "ok": bool(sticky), "note": "not connected", "stale": bool(sticky)}
+    # Fast path: fills land in the sticky list live (user stream + close results), so answer
+    # instantly and refresh from Binance in the background (a fetch costs ~1.3 s on testnet).
+    if getattr(connector, "_last_good_deals", None):
+        _refresh_deals_in_background()
+        return {
+            "deals": sticky,
+            "limit": lim,
+            "symbol": sym,
+            "ok": True,
+            "stale": connector.rest_cooling_left() > 0.25,
+            "cached": True,
+        }
     try:
         cool = connector.rest_cooling_left()
         deals = connector.recent_deals(lim, sym)

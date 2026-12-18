@@ -263,11 +263,8 @@ export function AuthProvider({ children }) {
     async (allDevices = false) => {
       setBusy(true);
       try {
-        try {
-          if (accessToken) await apiLogout(accessToken, refreshToken, allDevices);
-        } catch {
-          /* ignore */
-        }
+        // Tell the server in the background: the login screen must appear at once, even offline.
+        if (accessToken) void apiLogout(accessToken, refreshToken, allDevices).catch(() => {});
         await clearBiometricRefreshToken();
         setBiometricEnabled(false);
         await clearSession(false);

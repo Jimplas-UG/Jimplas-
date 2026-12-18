@@ -546,7 +546,43 @@ def test_sentinel_flags_stalled_market_data() -> None:
     print("OK sentinel flags stalled 24h stats")
 
 
+def test_guardian_ignores_stale_floating_when_flat() -> None:
+    """Dec 17: INIT stop counted twice (calendar -21.32 + stale floating -17.82) halted entries 9 h."""
+    day = C.utc_day()
+    book = {"positions": []}
+
+    def fake(path, params=None, timeout=15.0):
+        if path == "/api/status":
+            return {"mode": "testnet", "account": {"balance": 4900.0, "profit": -17.82}}
+        if path == "/api/trade-calendar":
+            return {"ok": True, "days": [{"date": day, "pnl": -21.32}]}
+        if path == "/api/positions":
+            return {"ok": True, "stale": False, **book}
+        raise C.BridgeError(path)
+
+    orig = C.bridge_get
+    C.bridge_get = fake
+    old_env = {k: os.environ.get(k) for k in ("RISK_DAILY_LOSS_USD", "RISK_STOP_RESERVE_USD")}
+    os.environ.update(RISK_DAILY_LOSS_USD="60", RISK_STOP_RESERVE_USD="21")
+    try:
+        G.write_guard({})
+        G.run()
+        assert not G.read_guard().get("halted"), G.read_guard()
+        book["positions"] = [{"symbol": "INITUSDT", "volume": 1246}]  # live book: floating is real
+        G.run()
+        assert G.read_guard().get("halted") and G.read_guard().get("rule") == "DAILY_ROOM", G.read_guard()
+    finally:
+        C.bridge_get = orig
+        G.write_guard({})
+        for k, v in old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 if __name__ == "__main__":
+    test_guardian_ignores_stale_floating_when_flat()
     test_sentinel_flags_stalled_market_data()
     test_log_reader_sees_every_rotation()
     test_exchange_stop_restore()

@@ -155,6 +155,16 @@ def run() -> int:
         C.save_json(_state_path(), st)
         return 0
     floating = float(acct.get("profit") or 0)
+    if floating:
+        # Right after a stop the account can still report the closed trade's loss as floating
+        # while the calendar already holds it as realized: counting both halted entries on
+        # Dec 17 at -39.14 when the real day was -21.32. Floating only counts with a live book.
+        try:
+            pos = C.bridge_get("/api/positions")
+            if isinstance(pos, dict) and pos.get("ok") and not pos.get("stale") and not pos.get("positions"):
+                floating = 0.0
+        except C.BridgeError:
+            pass
     eq = float(bal) + floating
     led = C.load_json(C.agent_dir() / "ledger.json", {"trips": {}})
     trips = L.closed_trips(led, mode)

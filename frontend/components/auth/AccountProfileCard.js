@@ -95,6 +95,13 @@ export default function AccountProfileCard() {
 
   if (!user) return null;
 
+  const confirmLogout = () => {
+    Alert.alert('Sign out', 'Log out of BSV32 on this device? You will see the login screen.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Log out', style: 'destructive', onPress: () => void logout() },
+    ]);
+  };
+
   return (
     <PilotCard style={{ marginBottom: 12 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 }}>
@@ -124,6 +131,20 @@ export default function AccountProfileCard() {
             {user.emailVerified ? 'Email verified' : 'Email not verified'}
           </Text>
         </View>
+        <Pressable
+          onPress={confirmLogout}
+          disabled={busy}
+          hitSlop={8}
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 7,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: C.red,
+            backgroundColor: 'rgba(255,61,87,0.12)',
+          }}>
+          <Text style={{ color: C.red, fontWeight: '800', fontSize: 11 }}>LOG OUT</Text>
+        </Pressable>
       </View>
 
       <Text style={st.label}>Display name</Text>
@@ -170,12 +191,7 @@ export default function AccountProfileCard() {
 
       <Pressable
         style={[st.btn, { marginTop: 16, borderColor: C.red, backgroundColor: 'rgba(255,61,87,0.12)' }]}
-        onPress={() => {
-          Alert.alert('Sign out', 'Log out of BSV32 on this device?', [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Log out', style: 'destructive', onPress: () => void logout() },
-          ]);
-        }}
+        onPress={confirmLogout}
         disabled={busy}>
         <Text style={[st.btnTxt, { color: C.red }]}>LOG OUT</Text>
       </Pressable>

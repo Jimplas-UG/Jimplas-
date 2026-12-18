@@ -117,6 +117,7 @@ export async function apiLogout(accessToken, refreshToken, allDevices = false) {
     method: 'POST',
     accessToken,
     body: { refreshToken, allDevices },
+    timeoutMs: 4000,
   });
 }
 
